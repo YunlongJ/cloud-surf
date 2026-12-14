@@ -1,0 +1,6 @@
+{
+  "name": "云海冲浪 · Cloud Surfing",
+  "description": "移动端横竖屏实时体积云飞行体验，支持晴朗、阴天、雷电风暴、多种自然云型切换与云朵形态实时雕琢。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

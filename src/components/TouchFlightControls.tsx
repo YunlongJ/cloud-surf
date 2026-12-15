@@ -7,8 +7,11 @@ import {
   speedToSlider,
 } from '../engine/presets';
 
+import { UI_STRINGS, type AppLocale } from '../engine/i18n';
+
 interface TouchFlightControlsProps {
   visible: boolean;
+  locale: AppLocale;
   hideRightControls: boolean;
   isCompactLandscape: boolean;
   speedMs: number;
@@ -18,12 +21,14 @@ interface TouchFlightControlsProps {
 
 export function TouchFlightControls({
   visible,
+  locale,
   hideRightControls,
   isCompactLandscape,
   speedMs,
   onStickChange,
   onSpeedChange,
 }: TouchFlightControlsProps) {
+  const t = UI_STRINGS[locale];
   const stickRadius = isCompactLandscape ? 36 : 44;
   const throttleHeight = isCompactLandscape ? 88 : 116;
 
@@ -131,7 +136,7 @@ export function TouchFlightControls({
       >
         <div
           role="application"
-          aria-label="飞行方向与俯仰摇杆"
+          aria-label={t.touchStickAria}
           onPointerDown={handleStickDown}
           onPointerMove={handleStickMove}
           onPointerUp={handleStickUp}
@@ -183,7 +188,7 @@ export function TouchFlightControls({
           <div
             ref={throttleTrackRef}
             role="slider"
-            aria-label="战机推力油门"
+            aria-label={t.touchThrottleAria}
             aria-valuemin={0}
             aria-valuemax={maxKmh}
             aria-valuenow={Math.round(speedMs * 3.6)}

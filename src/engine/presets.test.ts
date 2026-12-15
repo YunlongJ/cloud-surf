@@ -96,6 +96,14 @@ import {
   PLAYER_WATER_CLEARANCE_M,
   resolveAllSolidCollisions,
 } from './collision';
+import {
+  UI_STRINGS,
+  normalizeLocale,
+  resolveInitialLocale,
+  translateEngineError,
+  translateLandmarkName,
+  translateWeatherLabel,
+} from './i18n';
 
 test('all natural cloud species have distinct meteorological defaults', () => {
   assert.ok(CLOUD_SPECIES_LIST.length >= 7);
@@ -1124,6 +1132,29 @@ test('solid-body anti-clipping collision solver blocks piercing terrain, water, 
   );
   assert.equal(airHit.collided, true, 'flying into active aircraft must be blocked');
   assert.equal(airHit.collider, 'aircraft');
+});
+
+test('bilingual zh/en i18n resolves preferences and translates HUD, settings, weather, and landmarks', () => {
+  assert.equal(normalizeLocale('en-US'), 'en');
+  assert.equal(normalizeLocale('zh-CN'), 'zh');
+  assert.equal(normalizeLocale('fr'), null);
+  assert.equal(resolveInitialLocale('en', 'zh'), 'en', 'URL query param takes priority');
+  assert.equal(resolveInitialLocale(null, 'en'), 'en', 'stored preference persists across reloads');
+  assert.equal(resolveInitialLocale(null, null), 'zh', 'defaults cleanly to Chinese');
+
+  assert.equal(UI_STRINGS.zh.settingsTitle, '设置');
+  assert.equal(UI_STRINGS.en.settingsTitle, 'Settings');
+  assert.equal(UI_STRINGS.en.qualityLabels.high, 'High');
+  assert.equal(UI_STRINGS.en.kunName, 'Sky Kun');
+
+  assert.equal(translateWeatherLabel('层积云海', 'en'), 'Stratocumulus Sea');
+  assert.equal(translateWeatherLabel('层积云海', 'zh'), '层积云海');
+  assert.equal(translateLandmarkName('everest', '珠穆朗玛峰', 'en'), 'Mt. Everest');
+  assert.equal(translateLandmarkName('fuji', '富士山', 'en'), 'Mt. Fuji');
+  assert.ok(
+    translateEngineError('您的浏览器暂不支持 WebGL2 体积云渲染', 'en').includes('WebGL2'),
+    'translates WebGL2 fallback error into English',
+  );
 });
 
 

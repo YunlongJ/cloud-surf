@@ -13,11 +13,18 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { formatHeadingCardinal, formatHour } from '../engine/presets';
+import {
+  UI_STRINGS,
+  translateLandmarkName,
+  translateWeatherLabel,
+  type AppLocale,
+} from '../engine/i18n';
 import type { FamousPeakId, LandmarkCheckinRecord } from '../engine/landmarks';
 import type { TelemetrySnapshot } from '../engine/types';
 
 interface TopHudProps {
   telemetry: TelemetrySnapshot;
+  locale: AppLocale;
   aircraftEnabled: boolean;
   kunEnabled: boolean;
   checkins: Record<string, LandmarkCheckinRecord>;
@@ -43,6 +50,7 @@ function formatDist(m: number): string {
 
 export function TopHud({
   telemetry,
+  locale,
   aircraftEnabled,
   kunEnabled,
   checkins,
@@ -61,6 +69,7 @@ export function TopHud({
   onOpenSheet,
   onExitZen,
 }: TopHudProps) {
+  const t = UI_STRINGS[locale];
   // Generous 44px touch targets on portrait/desktop, 40px on tight landscape
   const orbSize = isCompactLandscape ? 'h-10 w-10' : 'h-11 w-11';
   const hideRightOrbs = false;
@@ -71,7 +80,7 @@ export function TopHud({
         <button
           type="button"
           onClick={onExitZen}
-          aria-label="显示界面"
+          aria-label={t.showHudAria}
           className="pointer-events-auto sky-orb h-11 w-11 rounded-full flex items-center justify-center text-white focus-visible:outline-2 focus-visible:outline-sky-300"
         >
           <Eye className="w-5 h-5" />
@@ -81,11 +90,12 @@ export function TopHud({
   }
 
   const headingCardinal = formatHeadingCardinal(telemetry.headingDeg);
+  const weatherLabelText = translateWeatherLabel(telemetry.weatherLabel, locale);
   const deckSuffix =
     telemetry.weatherMode !== 'clear'
       ? telemetry.aboveCloudDeck
-        ? '云顶之上'
-        : '云层之下'
+        ? t.aboveClouds
+        : t.belowClouds
       : null;
 
   // Pick a single clean contextual sky/landmark target (never stack two capsules!)
@@ -93,6 +103,9 @@ export function TopHud({
   const planeReady = aircraftEnabled && telemetry.aircraftActive;
   const landmarkReady = Boolean(telemetry.landmarkId && telemetry.landmarkName);
   const landmarkId = telemetry.landmarkId as FamousPeakId;
+  const landmarkDisplayName = landmarkReady
+    ? translateLandmarkName(telemetry.landmarkId ?? '', telemetry.landmarkName, locale)
+    : '';
   const landmarkChecked = landmarkReady && Boolean(checkins[landmarkId]);
 
   const focusTarget: 'landmark' | 'kun' | 'aircraft' | null = sheetOpen
@@ -196,7 +209,7 @@ export function TopHud({
           </div>
 
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-white/80 whitespace-nowrap truncate">
-            <span>{telemetry.weatherLabel}</span>
+            <span>{weatherLabelText}</span>
             {deckSuffix && (
               <>
                 <span aria-hidden="true" className="text-white/35">
@@ -210,7 +223,7 @@ export function TopHud({
                 <span aria-hidden="true" className="text-white/35">
                   ·
                 </span>
-                <span className="text-amber-300 font-semibold">已暂停</span>
+                <span className="text-amber-300 font-semibold">{t.paused}</span>
               </>
             )}
           </div>
@@ -222,8 +235,8 @@ export function TopHud({
             <button
               type="button"
               onClick={onTogglePause}
-              aria-label={paused ? '继续飞行' : '暂停画面'}
-              title={paused ? '继续飞行 (空格)' : '暂停画面 (空格)'}
+              aria-label={paused ? t.resumeFlightAria : t.pauseFlightAria}
+              title={paused ? t.resumeFlightTitle : t.pauseFlightTitle}
               aria-pressed={paused}
               className={`${orbSize} rounded-full flex items-center justify-center focus-visible:outline-2 focus-visible:outline-sky-300 transition-colors ${
                 paused
@@ -241,7 +254,7 @@ export function TopHud({
             <button
               type="button"
               onClick={onToggleSound}
-              aria-label={soundOn ? '关闭风雷声' : '开启风雷声'}
+              aria-label={soundOn ? t.muteSoundAria : t.enableSoundAria}
               aria-pressed={soundOn}
               className={`${orbSize} rounded-full flex items-center justify-center focus-visible:outline-2 focus-visible:outline-sky-300 ${
                 soundOn ? 'sky-orb sky-orb-active text-white' : 'sky-orb text-slate-100'
@@ -253,7 +266,7 @@ export function TopHud({
             <button
               type="button"
               onClick={onOpenSheet}
-              aria-label="打开设置"
+              aria-label={t.openSettingsAria}
               aria-expanded={sheetOpen}
               className={`${orbSize} rounded-full flex items-center justify-center focus-visible:outline-2 focus-visible:outline-sky-300 ${
                 sheetOpen ? 'sky-orb sky-orb-active text-white' : 'sky-orb text-slate-100'
@@ -273,7 +286,7 @@ export function TopHud({
           } sky-capsule text-white`}
         >
           <Mountain className="w-3.5 h-3.5 shrink-0 text-amber-300" />
-          <span className="text-amber-50">{telemetry.landmarkName}</span>
+          <span className="text-amber-50">{landmarkDisplayName}</span>
           <span aria-hidden="true" className="text-white/40">
             ·
           </span>
@@ -285,8 +298,8 @@ export function TopHud({
             aria-pressed={telemetry.landmarkTracking}
             aria-label={
               telemetry.landmarkTracking
-                ? `取消追踪${telemetry.landmarkName}`
-                : `自动追踪${telemetry.landmarkName}`
+                ? t.landmarkStopTrackAria(landmarkDisplayName)
+                : t.landmarkStartTrackAria(landmarkDisplayName)
             }
             className={`ml-1 h-7 px-2.5 rounded-full text-[11px] font-semibold transition-colors active:scale-95 focus-visible:outline-2 focus-visible:outline-sky-300 ${
               telemetry.landmarkTracking
@@ -294,7 +307,11 @@ export function TopHud({
                 : 'bg-white/12 hover:bg-white/20 text-sky-100'
             }`}
           >
-            {telemetry.landmarkTracking ? (telemetry.landmarkArrived ? '环峰中' : '追踪中') : '追踪'}
+            {telemetry.landmarkTracking
+              ? telemetry.landmarkArrived
+                ? t.landmarkOrbiting
+                : t.landmarkTracking
+              : t.landmarkTrack}
           </button>
 
           {telemetry.landmarkCanCheckin &&
@@ -304,18 +321,18 @@ export function TopHud({
                 className="h-7 px-2.5 rounded-full text-[11px] font-semibold bg-emerald-500/25 text-emerald-200 flex items-center gap-1"
               >
                 <Check className="w-3 h-3 shrink-0" />
-                <span>已打卡</span>
+                <span>{t.landmarkVisited}</span>
               </span>
             ) : (
               <button
                 type="button"
                 data-testid="landmark-checkin-btn"
                 onClick={() => onCheckinLandmark(landmarkId)}
-                aria-label={`打卡${telemetry.landmarkName}`}
+                aria-label={t.landmarkCheckinAria(landmarkDisplayName)}
                 className="h-7 px-2.5 rounded-full text-[11px] font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 flex items-center gap-1 active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-amber-200"
               >
                 <MapPin className="w-3 h-3 shrink-0" />
-                <span>打卡</span>
+                <span>{t.landmarkCheckin}</span>
               </button>
             ))}
         </div>
@@ -328,11 +345,11 @@ export function TopHud({
             aria-label={
               isKunTarget
                 ? targetChasing
-                  ? '取消伴游巨鲲'
-                  : '飞近沧溟巨鲲伴游'
+                  ? t.kunStopEscortAria
+                  : t.kunStartEscortAria
                 : targetChasing
-                  ? '取消追击飞机'
-                  : '追击并伴飞当前飞机'
+                  ? t.aircraftStopChaseAria
+                  : t.aircraftStartChaseAria
             }
             className={`fixed left-1/2 -translate-x-1/2 z-20 safe-top h-10 px-4 rounded-full text-xs font-semibold flex items-center gap-2 whitespace-nowrap active:scale-95 transition-all focus-visible:outline-2 focus-visible:outline-sky-300 ${
               isLandscape ? (isCompactLandscape ? 'top-2' : 'top-3') : 'top-[68px]'
@@ -352,7 +369,7 @@ export function TopHud({
               />
             )}
             <span className={isKunTarget ? 'text-cyan-100' : 'font-mono-num text-sky-100'}>
-              {isKunTarget ? '沧溟巨鲲' : telemetry.aircraftCallsign}
+              {isKunTarget ? t.kunName : telemetry.aircraftCallsign}
             </span>
             <span aria-hidden="true" className="text-white/40">
               ·
@@ -370,14 +387,14 @@ export function TopHud({
               {isKunTarget
                 ? targetChasing
                   ? targetCaughtUp
-                    ? '伴游中'
-                    : '飞近中'
-                  : '飞近'
+                    ? t.kunEscorting
+                    : t.kunApproaching
+                  : t.kunApproach
                 : targetChasing
                   ? targetCaughtUp
-                    ? '伴飞中'
-                    : '追击中'
-                  : '追击'}
+                    ? t.aircraftEscorting
+                    : t.aircraftChasing
+                  : t.aircraftChase}
             </span>
           </button>
         )
@@ -388,9 +405,10 @@ export function TopHud({
         <button
           type="button"
           onClick={onToggleTarget}
-          aria-label={`${
-            isLandmarkTarget ? telemetry.landmarkName : isKunTarget ? '沧溟巨鲲' : '飞机'
-          }方位 ${targetDistText}`}
+          aria-label={t.radarBearingAria(
+            isLandmarkTarget ? landmarkDisplayName : isKunTarget ? t.kunName : t.aircraftName,
+            targetDistText,
+          )}
           style={{
             left: `${(targetScreenX * 100).toFixed(1)}%`,
             top: `${(targetScreenY * 100).toFixed(1)}%`,

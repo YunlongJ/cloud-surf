@@ -25,6 +25,13 @@ import type {
 import { TopHud } from './components/TopHud';
 import { TouchFlightControls } from './components/TouchFlightControls';
 import { ControlSheet } from './components/ControlSheet';
+import {
+  UI_STRINGS,
+  loadLocale,
+  saveLocale,
+  translateEngineError,
+  type AppLocale,
+} from './engine/i18n';
 
 function createInitialSkyState(): SkyState {
   const baseSpecies = getSpeciesMeta('natural_mix');
@@ -122,7 +129,9 @@ export default function App() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
+  const [locale, setLocale] = useState<AppLocale>(() => loadLocale());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const t = UI_STRINGS[locale];
 
   const [viewport, setViewport] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -217,7 +226,7 @@ export default function App() {
         renderer.jumpToLandmark(peakParam);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '初始化 WebGL2 云海渲染失败');
+      setErrorMsg(err instanceof Error ? err.message : UI_STRINGS[loadLocale()].renderInitErrorFallback);
     }
 
     // Touch & pointer gestures directly on canvas (1-finger steer, double-tap level horizon, 2-finger pinch throttle)
@@ -354,6 +363,14 @@ export default function App() {
   useEffect(() => {
     rendererRef.current?.updateSky(sky);
   }, [sky]);
+
+  useEffect(() => {
+    saveLocale(locale);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+      document.title = UI_STRINGS[locale].docTitle;
+    }
+  }, [locale]);
 
   const handleFlightChange = useCallback((patch: Partial<FlightState>) => {
     rendererRef.current?.updateFlight(patch);
@@ -495,6 +512,7 @@ export default function App() {
       }
       data-serpent-distance={telemetry.serpentActive ? Math.round(telemetry.serpentDistanceM) : 0}
       data-collider={telemetry.lastCollider}
+      data-locale={locale}
     >
       {/* Isolated WebGL2 Volumetric Cloud + 3D Alpine Terrain + Unified 3D Sky Entities Canvas Container */}
       <div ref={canvasMountRef} className="fixed inset-0 w-full h-full z-0" />
@@ -503,8 +521,10 @@ export default function App() {
       {errorMsg && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-[#080d16]/90">
           <div className="max-w-sm w-full rounded-3xl sky-sheet border border-white/15 p-6 text-center space-y-2">
-            <h1 className="text-base font-semibold text-white">云海冲浪 · 渲染提示</h1>
-            <p className="text-xs text-slate-300 leading-relaxed">{errorMsg}</p>
+            <h1 className="text-base font-semibold text-white">{t.renderErrorTitle}</h1>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {translateEngineError(errorMsg, locale)}
+            </p>
           </div>
         </div>
       )}
@@ -512,6 +532,7 @@ export default function App() {
       {/* Ultra-Minimal Sky-First Top HUD (2-line readout + 3 orbs + single contextual sky/landmark capsule) */}
       <TopHud
         telemetry={telemetry}
+        locale={locale}
         aircraftEnabled={sky.aircraftEnabled}
         kunEnabled={sky.kunEnabled}
         checkins={checkins}
@@ -534,6 +555,7 @@ export default function App() {
       {/* Mobile Touch Flight Controls (Gimbal Thumbstick + Vertical Throttle ONLY) */}
       <TouchFlightControls
         visible={showTouchControls && !zenMode && (isLandscape || !sheetOpen)}
+        locale={locale}
         hideRightControls={isLandscape && sheetOpen}
         isCompactLandscape={isCompactLandscape}
         speedMs={flightUi.speed}
@@ -546,23 +568,25 @@ export default function App() {
         <button
           type="button"
           onClick={() => rendererRef.current?.levelHorizon()}
-          aria-label="回正水平视角"
+          aria-label={t.levelHorizonAria}
           className={`fixed left-1/2 -translate-x-1/2 z-20 safe-bottom sky-capsule h-10 px-4 rounded-full text-xs font-semibold text-white flex items-center gap-1.5 active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-sky-300 ${
             isCompactLandscape ? 'bottom-4' : 'bottom-7'
           }`}
         >
           <Compass className="w-3.5 h-3.5 text-sky-300" />
-          <span>回正视角</span>
+          <span>{t.levelHorizonLabel}</span>
         </button>
       )}
 
-      {/* Minimal Settings Popover: Render Quality + Hide Creatures ONLY */}
+      {/* Minimal Settings Popover: Render Quality + Language + Hide Creatures */}
       <ControlSheet
         open={sheetOpen && !zenMode}
         isLandscape={isLandscape}
+        locale={locale}
         quality={sky.quality}
         hideCreatures={!sky.kunEnabled}
         onClose={() => setSheetOpen(false)}
+        onLocaleChange={setLocale}
         onQualityChange={(q: QualityTier) => setSky((prev) => ({ ...prev, quality: q }))}
         onToggleHideCreatures={handleToggleKun}
       />

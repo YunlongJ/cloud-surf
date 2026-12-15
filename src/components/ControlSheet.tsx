@@ -1,30 +1,35 @@
 import { useRef } from 'react';
-import { EyeOff, Sparkles, X } from 'lucide-react';
+import { EyeOff, Globe, Sparkles, X } from 'lucide-react';
+import { UI_STRINGS, type AppLocale } from '../engine/i18n';
 import type { QualityTier } from '../engine/types';
 
 interface ControlSheetProps {
   open: boolean;
   isLandscape: boolean;
+  locale: AppLocale;
   quality: QualityTier;
   hideCreatures: boolean;
   onClose: () => void;
+  onLocaleChange: (locale: AppLocale) => void;
   onQualityChange: (q: QualityTier) => void;
   onToggleHideCreatures: () => void;
 }
 
-const QUALITY_OPTIONS: { id: QualityTier; label: string }[] = [
-  { id: 'auto', label: '自动' },
-  { id: 'high', label: '高' },
-  { id: 'medium', label: '中' },
-  { id: 'low', label: '低' },
+const QUALITY_IDS: QualityTier[] = ['auto', 'high', 'medium', 'low'];
+
+const LOCALE_OPTIONS: { id: AppLocale; label: string }[] = [
+  { id: 'zh', label: '中文' },
+  { id: 'en', label: 'English' },
 ];
 
 export function ControlSheet({
   open,
   isLandscape,
+  locale,
   quality,
   hideCreatures,
   onClose,
+  onLocaleChange,
   onQualityChange,
   onToggleHideCreatures,
 }: ControlSheetProps) {
@@ -32,12 +37,13 @@ export function ControlSheet({
 
   if (!open) return null;
 
+  const t = UI_STRINGS[locale];
   const containerClass = isLandscape
     ? 'fixed top-16 right-4 z-30 w-[300px] max-w-[calc(100vw-32px)] rounded-[24px] sky-sheet flex flex-col overflow-hidden safe-top safe-right'
     : 'fixed left-0 right-0 bottom-0 z-30 rounded-t-[28px] sky-sheet flex flex-col overflow-hidden safe-bottom';
 
   return (
-    <aside className={containerClass} role="dialog" aria-label="设置">
+    <aside className={containerClass} role="dialog" aria-label={t.settingsTitle}>
       {!isLandscape && (
         <div
           className="pt-2.5 pb-1 flex justify-center cursor-grab touch-none shrink-0"
@@ -57,41 +63,71 @@ export function ControlSheet({
 
       {/* Minimal Header */}
       <div className="px-4 pt-3 pb-2.5 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
-        <h2 className="text-sm font-semibold text-white tracking-tight">设置</h2>
+        <h2 className="text-sm font-semibold text-white tracking-tight">{t.settingsTitle}</h2>
         <button
           type="button"
           onClick={onClose}
-          aria-label="关闭设置"
+          aria-label={t.closeSettingsAria}
           className="h-9 w-9 rounded-full flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 active:scale-95 transition-all shrink-0 focus-visible:outline-2 focus-visible:outline-sky-300"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Minimal Settings Body: Quality + Hide Creatures ONLY */}
+      {/* Minimal Settings Body: Render Quality + Language + Hide Creatures */}
       <div className="px-4 py-4 space-y-4 text-white">
         {/* Render Quality */}
         <section className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-300">渲染画质</span>
-            <span className="text-[11px] text-slate-400">
-              {QUALITY_OPTIONS.find((q) => q.id === quality)?.label}
-            </span>
+            <span className="text-xs font-medium text-slate-300">{t.renderQualityLabel}</span>
+            <span className="text-[11px] text-slate-400">{t.qualityLabels[quality]}</span>
           </div>
-          <div className="grid grid-cols-4 gap-2" role="group" aria-label="渲染画质">
-            {QUALITY_OPTIONS.map((q) => {
-              const active = quality === q.id;
+          <div className="grid grid-cols-4 gap-2" role="group" aria-label={t.renderQualityLabel}>
+            {QUALITY_IDS.map((qId) => {
+              const active = quality === qId;
               return (
                 <button
-                  key={q.id}
+                  key={qId}
                   type="button"
-                  onClick={() => onQualityChange(q.id)}
+                  onClick={() => onQualityChange(qId)}
                   aria-pressed={active}
                   className={`min-h-[40px] rounded-xl text-xs font-semibold whitespace-nowrap transition-all active:scale-95 focus-visible:outline-2 focus-visible:outline-sky-300 ${
                     active ? 'sky-cta-btn text-white' : 'sky-card-btn text-slate-300'
                   }`}
                 >
-                  {q.label}
+                  {t.qualityLabels[qId]}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Language Switcher */}
+        <section className="pt-3.5 border-t border-white/10 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-sky-300/85" />
+              <span>{t.languageLabel}</span>
+            </span>
+            <span className="text-[11px] text-slate-400">
+              {locale === 'en' ? 'English' : '简体中文'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label={t.languageLabel}>
+            {LOCALE_OPTIONS.map((opt) => {
+              const active = locale === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`lang-btn-${opt.id}`}
+                  onClick={() => onLocaleChange(opt.id)}
+                  aria-pressed={active}
+                  className={`min-h-[40px] rounded-xl text-xs font-semibold whitespace-nowrap transition-all active:scale-95 focus-visible:outline-2 focus-visible:outline-sky-300 ${
+                    active ? 'sky-cta-btn text-white' : 'sky-card-btn text-slate-300'
+                  }`}
+                >
+                  {opt.label}
                 </button>
               );
             })}
@@ -122,9 +158,9 @@ export function ControlSheet({
                 )}
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-white">隐藏生物</div>
+                <div className="text-xs font-semibold text-white">{t.hideCreaturesLabel}</div>
                 <div className="text-[11px] text-slate-400 truncate">
-                  {hideCreatures ? '已隐藏云海中的神秘生物' : '保留云海神秘生物自然偶遇'}
+                  {hideCreatures ? t.hideCreaturesOnDesc : t.hideCreaturesOffDesc}
                 </div>
               </div>
             </div>

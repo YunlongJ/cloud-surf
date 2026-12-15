@@ -46,7 +46,7 @@ import {
 } from './naturalWeather';
 import {
   TERRAIN_SPAN_M,
-  computeSafeGroundFloorM,
+  computeTreeCanopyDispatch,
   generateAlpineHeightfield,
   generateTerrainDisplacementMap,
   sanitizeTerrainConfig,
@@ -71,6 +71,12 @@ import {
   isInEverestNoFlyZone,
   type FamousPeakId,
 } from './landmarks';
+import {
+  computeNearestSerpentView,
+  evaluateAllSerpents,
+  type SerpentPose,
+} from './serpentKinematics';
+import { resolveAllSolidCollisions, type ColliderKind } from './collision';
 import type {
   CloudShapeParams,
   CloudSpecies,
@@ -195,6 +201,7 @@ export class CloudSurfingRenderer {
   private lastInputTime = 0;
   private wind = 0;
   private evolutionPhase = 0;
+  private serpentTime = 0;
   private time = 0;
   private frame = 0;
   private accN = 0;
@@ -246,7 +253,7 @@ export class CloudSurfingRenderer {
   private aircraftScreenY = 0.5;
   private aircraftEdgeAngleDeg = 0;
 
-  // Colossal 1,050m Ancient Sky Kun live presence & escort state
+  // Colossal 1,680m Ancient Sky Kun live presence & escort state
   private kunActive = false;
   private kunDistanceM = 0;
   private kunVisible = false;
@@ -255,6 +262,12 @@ export class CloudSurfingRenderer {
   private kunScreenX = 0.5;
   private kunScreenY = 0.5;
   private kunEdgeAngleDeg = 0;
+
+  // High-altitude Snow-Mountain White Serpent poses & solid-body anti-clipping collision state
+  private serpentPoses: SerpentPose[] = [];
+  private serpentVisible = false;
+  private lastCollider: ColliderKind = 'none';
+  private lastCollisionTime = 0;
 
   // 3D physical cloud-cleaving wake state & pre-allocated uniform buffers
   private wakeState: CloudWakeState = createCloudWakeState();
@@ -568,7 +581,7 @@ export class CloudSurfingRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
 
-    const dispSize = 256;
+    const dispSize = this.isSoftwareGl ? 256 : 512;
     const dispPixels = generateTerrainDisplacementMap(dispSize);
     this.tDisp = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.tDisp);
@@ -1288,15 +1301,45 @@ export class CloudSurfingRenderer {
     this.yawV = stepped.yawVel;
     this.pitchV = stepped.pitchVel;
 
-    // Terrain & water clearance floor so low-altitude alpine canyon swooping never clips rock or dives underwater
+    // Advance living Snow-Mountain White Serpent slither clock ONLY when not paused!
+    if (!this.flight.paused) {
+      this.serpentTime += dt;
+    }
+
+    // Evaluate moving high-altitude Snow-Mountain White Serpents before collision resolution so their solid coils never allow clipping!
+    const activeSerpents =
+      this.heightfield && this.sky.terrain.enabled && this.sky.kunEnabled
+        ? evaluateAllSerpents(this.heightfield, this.sky.terrain.peakScale, this.serpentTime)
+        : [];
+    this.serpentPoses = activeSerpents;
+
+    // Full 3D solid-body anti-clipping collision solver (mountains/cliffs, water, Snow-Mountain White Serpents, 1,680m Sky Kun, and aircraft)
     if (this.heightfield) {
-      const groundM = this.heightfield.heightAt(this.flight.x, this.flight.z, this.sky.terrain.peakScale);
-      const safeAlt = computeSafeGroundFloorM(groundM, this.sky.terrain);
-      if (this.flight.alt < safeAlt) {
-        this.flight.alt = safeAlt;
-        if (this.flight.pitch < 0) {
-          this.flight.pitch *= 0.84;
-        }
+      const liveKunEnc = this.aircraftOverlay ? this.aircraftOverlay.getKunEncounter() : null;
+      const liveAirEnc = this.aircraftOverlay ? this.aircraftOverlay.getEncounter() : null;
+      const colRes = resolveAllSolidCollisions(
+        this.flight,
+        this.heightfield,
+        this.sky.terrain,
+        activeSerpents,
+        liveKunEnc,
+        this.sky.kunEnabled,
+        liveAirEnc,
+        this.sky.aircraftEnabled,
+      );
+      if (colRes.collided) {
+        this.flight.x = colRes.x;
+        this.flight.alt = colRes.alt;
+        this.flight.z = colRes.z;
+        this.flight.yaw = colRes.yaw;
+        this.flight.pitch = colRes.pitch;
+        this.lastCollider = colRes.collider;
+        this.lastCollisionTime = now;
+        // Damp angular velocity gently when deflecting off a solid surface
+        this.yawV *= 0.65;
+        this.pitchV *= 0.65;
+      } else if (now - this.lastCollisionTime > 650) {
+        this.lastCollider = 'none';
       }
     }
 
@@ -1419,6 +1462,14 @@ export class CloudSurfingRenderer {
         landmarkEdgeAngleDeg = ind.edgeAngleDeg;
       }
 
+      const liveFovDeg = (2 * Math.atan(tanNow[1]) * 180) / Math.PI;
+      const serpView = computeNearestSerpentView(
+        this.serpentPoses,
+        this.flight,
+        Math.max(2, this.w) / Math.max(2, this.h),
+        liveFovDeg,
+      );
+
       this.callbacks.onTelemetry?.({
         alt: this.flight.alt,
         speedKmh: this.flight.paused ? 0 : this.flight.speed * 3.6,
@@ -1469,6 +1520,11 @@ export class CloudSurfingRenderer {
         landmarkScreenX,
         landmarkScreenY,
         landmarkEdgeAngleDeg,
+        serpentActive: this.sky.kunEnabled && serpView.active,
+        serpentName: this.sky.kunEnabled && serpView.spec ? serpView.spec.name : '',
+        serpentDistanceM: this.sky.kunEnabled ? serpView.distanceM : 0,
+        serpentVisible: this.sky.kunEnabled && (this.serpentVisible || serpView.visible),
+        lastCollider: this.lastCollider,
       });
     }
 
@@ -1702,6 +1758,10 @@ export class CloudSurfingRenderer {
           localTerrainM,
           inEverestNoFly,
           this.smoothCloudBase,
+          this.serpentPoses,
+          this.heightfield,
+          this.sky.terrain.enabled,
+          this.sky.terrain.peakScale,
         );
         this.aircraftActive = this.sky.aircraftEnabled && ar.active;
         this.aircraftDistanceM = this.sky.aircraftEnabled ? ar.distanceM : 0;
@@ -1718,8 +1778,9 @@ export class CloudSurfingRenderer {
         this.kunScreenX = ar.kun.screenX;
         this.kunScreenY = ar.kun.screenY;
         this.kunEdgeAngleDeg = ar.kun.edgeAngleDeg;
+        this.serpentVisible = this.sky.kunEnabled && ar.serpentVisible;
 
-        overlayVisible = this.aircraftVisible || this.kunVisible;
+        overlayVisible = this.aircraftVisible || this.kunVisible || this.serpentVisible;
         if (overlayVisible && this.tOverlay && this.aircraftCanvas) {
           gl.bindTexture(gl.TEXTURE_2D, this.tOverlay);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.aircraftCanvas);
@@ -1745,6 +1806,10 @@ export class CloudSurfingRenderer {
           localTerrainM,
           inEverestNoFly,
           this.smoothCloudBase,
+          [],
+          this.heightfield,
+          this.sky.terrain.enabled,
+          this.sky.terrain.peakScale,
         );
       }
       this.aircraftActive = false;
@@ -1759,6 +1824,7 @@ export class CloudSurfingRenderer {
       this.kunVisible = false;
       this.chasingKun = false;
       this.kunCaughtUp = false;
+      this.serpentVisible = false;
     }
 
     // Pack camera-relative 3D cloud-cleaving wake capsules (player flight path + aircraft wake + 1km Sky Kun canyon)
@@ -1829,15 +1895,23 @@ export class CloudSurfingRenderer {
       gl.bindVertexArray(this.terrainVao);
       gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
 
-      // Pass B: Procedural 3D evergreen spruce pine canopy (gl_VertexID triangles)
-      if (drawCanopy && terrainCfg.vegetationDensity > 0.02) {
-        const treeGrid = this.isSoftwareGl ? 96 : 192;
-        const treeSpacing = this.isSoftwareGl ? 68 : 44;
-        if (this.pTerrain.u.uCanopy) gl.uniform1i(this.pTerrain.u.uCanopy, 1);
-        if (this.pTerrain.u.uTreeGrid) gl.uniform1f(this.pTerrain.u.uTreeGrid, treeGrid);
-        if (this.pTerrain.u.uTreeSpacing) gl.uniform1f(this.pTerrain.u.uTreeSpacing, treeSpacing);
-        gl.bindVertexArray(this.vao);
-        gl.drawArrays(gl.TRIANGLES, 0, treeGrid * treeGrid * 3);
+      // Pass B: Optimized Procedural 3D evergreen spruce pine canopy (altitude/pitch skipped + reduced frustum-culled grid)
+      if (drawCanopy) {
+        const treeDispatch = computeTreeCanopyDispatch(
+          eyeAlt,
+          terrainCfg.snowlineM,
+          terrainCfg.vegetationDensity,
+          camFwd[1],
+          this.sky.quality,
+          this.isSoftwareGl,
+        );
+        if (treeDispatch.enabled) {
+          if (this.pTerrain.u.uCanopy) gl.uniform1i(this.pTerrain.u.uCanopy, 1);
+          if (this.pTerrain.u.uTreeGrid) gl.uniform1f(this.pTerrain.u.uTreeGrid, treeDispatch.grid);
+          if (this.pTerrain.u.uTreeSpacing) gl.uniform1f(this.pTerrain.u.uTreeSpacing, treeDispatch.spacingM);
+          gl.bindVertexArray(this.vao);
+          gl.drawArrays(gl.TRIANGLES, 0, treeDispatch.vertexCount);
+        }
       }
 
       gl.disable(gl.DEPTH_TEST);
@@ -1939,11 +2013,13 @@ export class CloudSurfingRenderer {
     const nightExp = 16.0 + (1 - stormBelow) * 5.0;
     const exposure = dayExp * Math.max(0.52, weatherExposure) * (1 - cel.night) + nightExp * cel.night;
 
-    // 6. Unified HDR Composite Pass (Sky, Cloud-Piercing Peaks, Planar-Mirrored Water, Bilateral Clouds, Cloud-Occluded & Distance-Blurred Aircraft/Kun, 3D Lightning)
+    // 6. Unified HDR Composite Pass (Sky, Cloud-Piercing Peaks, Planar-Mirrored Water, Bilateral Clouds, Cloud-Occluded Aircraft/Kun/White Serpents, 3D Lightning)
     const entSegs = computeEntityOcclusionSegments(
       this.flight,
       this.aircraftVisible ? liveAirEnc : null,
       this.kunVisible ? liveKunEnc : null,
+      this.serpentVisible ? this.serpentPoses : undefined,
+      this.sky.kunEnabled,
     );
 
     this.use(this.pComp);
@@ -1963,6 +2039,8 @@ export class CloudSurfingRenderer {
     if (this.pComp.u.uAirEnd) gl.uniform4fv(this.pComp.u.uAirEnd, entSegs.airEnd);
     if (this.pComp.u.uKunStart) gl.uniform4fv(this.pComp.u.uKunStart, entSegs.kunStart);
     if (this.pComp.u.uKunEnd) gl.uniform4fv(this.pComp.u.uKunEnd, entSegs.kunEnd);
+    if (this.pComp.u.uSerpStart) gl.uniform4fv(this.pComp.u.uSerpStart, entSegs.serpStart);
+    if (this.pComp.u.uSerpEnd) gl.uniform4fv(this.pComp.u.uSerpEnd, entSegs.serpEnd);
     if (this.pComp.u.uTerrainEnabled) gl.uniform1f(this.pComp.u.uTerrainEnabled, terrainCfg.enabled ? 1 : 0);
     if (this.pComp.u.uTerrainSpan) gl.uniform1f(this.pComp.u.uTerrainSpan, TERRAIN_SPAN_M);
     if (this.pComp.u.uHeightRes) gl.uniform1f(this.pComp.u.uHeightRes, this.heightfield.size);

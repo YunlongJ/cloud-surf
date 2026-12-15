@@ -1,5 +1,5 @@
 import { clamp } from './presets';
-import type { TerrainConfig, TerrainPresetId } from './types';
+import type { QualityTier, TerrainConfig, TerrainPresetId } from './types';
 
 /** World span of one seamless periodic alpine terrain tile (meters): 56 km × 56 km */
 export const TERRAIN_SPAN_M = 56000;
@@ -435,8 +435,13 @@ export function computeSafeGroundFloorM(
 }
 
 /**
- * Generates a tileable 4-channel micro-displacement texture (rock folds, strata, grain & water ripples)
- * used identically by the alpine terrain shader and animated lake/fjord water surface shader.
+ * Generates a tileable 4-channel micro-displacement & geological texture used seamlessly by the
+ * photorealistic alpine terrain shader (triplanar granite strata, crag crevices, scree, snow sastrugi)
+ * and animated lake/fjord water surface shader:
+ *  - R: Smooth 5-octave seamless FBM (macro albedo, organic biome warp, terrain patina)
+ *  - G: Ridged multifractal alpine rock cracks, glacial ridges & fracture veins
+ *  - B: High-frequency granite grain, talus scree rubble & lichen speckles
+ *  - A: Smooth wind-swept anisotropic ripples (snow sastrugi & alpine water waves)
  */
 export function generateTerrainDisplacementMap(size = 256): Uint8Array {
   const out = new Uint8Array(size * size * 4);
@@ -452,8 +457,9 @@ export function generateTerrainDisplacementMap(size = 256): Uint8Array {
     const j = Math.floor(fy);
     const tx = fx - i;
     const ty = fy - j;
-    const sx = tx * tx * (3 - 2 * tx);
-    const sy = ty * ty * (3 - 2 * ty);
+    // Quintic smoothstep for C2-continuous zero-artifact gradients
+    const sx = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+    const sy = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
     const m = period - 1;
     const x0 = i & m;
     const x1 = (i + 1) & m;
@@ -466,21 +472,94 @@ export function generateTerrainDisplacementMap(size = 256): Uint8Array {
     return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
   };
   const fbm = (x: number, y: number, ch: number) =>
-    vnoise(x, y, 4, ch) * 0.45 +
-    vnoise(x, y, 8, ch + 11) * 0.28 +
-    vnoise(x, y, 16, ch + 23) * 0.17 +
-    vnoise(x, y, 32, ch + 37) * 0.1;
+    vnoise(x, y, 4, ch) * 0.42 +
+    vnoise(x, y, 8, ch + 11) * 0.27 +
+    vnoise(x, y, 16, ch + 23) * 0.16 +
+    vnoise(x, y, 32, ch + 37) * 0.095 +
+    vnoise(x, y, 64, ch + 53) * 0.055;
+
+  const ridged = (x: number, y: number, ch: number) => {
+    const r0 = 1 - Math.abs(vnoise(x, y, 4, ch) * 2 - 1);
+    const r1 = 1 - Math.abs(vnoise(x, y, 8, ch + 7) * 2 - 1);
+    const r2 = 1 - Math.abs(vnoise(x, y, 16, ch + 19) * 2 - 1);
+    const r3 = 1 - Math.abs(vnoise(x, y, 32, ch + 31) * 2 - 1);
+    const r4 = 1 - Math.abs(vnoise(x, y, 64, ch + 47) * 2 - 1);
+    return r0 * r0 * 0.36 + r1 * r1 * 0.28 + r2 * r2 * 0.18 + r3 * r3 * 0.11 + r4 * r4 * 0.07;
+  };
+
+  const fineGrain = (x: number, y: number, ch: number) =>
+    vnoise(x, y, 8, ch) * 0.24 +
+    vnoise(x, y, 16, ch + 13) * 0.26 +
+    vnoise(x, y, 32, ch + 29) * 0.24 +
+    vnoise(x, y, 64, ch + 43) * 0.16 +
+    vnoise(x, y, 128, ch + 61) * 0.10;
 
   for (let iy = 0; iy < size; iy++) {
     const v = iy / size;
     for (let ix = 0; ix < size; ix++) {
       const u = ix / size;
       const idx = (iy * size + ix) * 4;
-      out[idx + 0] = Math.round(clamp(fbm(u, v, 1), 0, 1) * 255);
-      out[idx + 1] = Math.round(clamp(fbm(u + 0.31, v + 0.17, 5), 0, 1) * 255);
-      out[idx + 2] = Math.round(clamp(fbm(u + 0.67, v + 0.43, 9), 0, 1) * 255);
-      out[idx + 3] = Math.round(clamp(fbm(u + 0.19, v + 0.81, 13), 0, 1) * 255);
+      const wX = fbm(u + 0.13, v + 0.41, 21) - 0.5;
+      const wY = fbm(u + 0.57, v + 0.19, 29) - 0.5;
+      const rSmooth = fbm(u + wX * 0.08, v + wY * 0.08, 1);
+      const gRidge = ridged(u + wX * 0.06, v + wY * 0.06, 5);
+      const bGrain = fineGrain(u + 0.67, v + 0.43, 9);
+      const aFlow = fbm(u + 0.19 + wX * 0.05, v + 0.81 - wY * 0.05, 13);
+      out[idx + 0] = Math.round(clamp(rSmooth, 0, 1) * 255);
+      out[idx + 1] = Math.round(clamp(gRidge, 0, 1) * 255);
+      out[idx + 2] = Math.round(clamp(bGrain, 0, 1) * 255);
+      out[idx + 3] = Math.round(clamp(aFlow, 0, 1) * 255);
     }
   }
   return out;
 }
+
+export interface TreeCanopyDispatch {
+  enabled: boolean;
+  grid: number;
+  spacingM: number;
+  vertexCount: number;
+}
+
+/**
+ * Computes optimal GPU dispatch parameters for the procedural 3D spruce pine canopy.
+ * Skips the canopy draw call completely at high altitude (above treeline + 2.5km) or steep upward pitch,
+ * and trims candidate grid density by ~65-79% while widening spacing so valleys remain lush at a fraction of GPU cost.
+ */
+export function computeTreeCanopyDispatch(
+  eyeAltM: number,
+  snowlineM: number,
+  vegetationDensity: number,
+  camFwdY: number,
+  quality: QualityTier,
+  isSoftwareGl: boolean,
+): TreeCanopyDispatch {
+  if (vegetationDensity <= 0.02) {
+    return { enabled: false, grid: 0, spacingM: 0, vertexCount: 0 };
+  }
+  const treelineM = Math.min(snowlineM - 65, 3800);
+  // Skip completely when flying far above treeline (e.g. Everest 8,848m or stratosphere) or looking up into open sky
+  if (eyeAltM > treelineM + 2500 || (eyeAltM > treelineM + 550 && camFwdY > 0.45)) {
+    return { enabled: false, grid: 0, spacingM: 0, vertexCount: 0 };
+  }
+
+  let grid: number;
+  let spacingM: number;
+  if (isSoftwareGl || quality === 'low') {
+    grid = 60;
+    spacingM = 84;
+  } else if (quality === 'high') {
+    grid = 108;
+    spacingM = 60;
+  } else {
+    grid = 88;
+    spacingM = 68;
+  }
+  return {
+    enabled: true,
+    grid,
+    spacingM,
+    vertexCount: grid * grid * 3,
+  };
+}
+

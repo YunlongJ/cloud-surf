@@ -12,6 +12,9 @@ import {
 import { clamp, smoothstep, type CameraBasis, type CelestialState } from './presets';
 import { KunEntity, type KunRenderResult } from './kunScene';
 import type { KunEncounterState } from './kunKinematics';
+import { SnowSerpentFleet, TerrainDepthOcclusionMesh } from './serpentScene';
+import type { SerpentPose } from './serpentKinematics';
+import type { AlpineHeightfield } from './terrainHeightfield';
 import type { AircraftType, FlightState } from './types';
 
 export interface AircraftRenderResult {
@@ -24,6 +27,7 @@ export interface AircraftRenderResult {
   screenY: number;
   edgeAngleDeg: number;
   kun: KunRenderResult;
+  serpentVisible: boolean;
 }
 
 interface LiveryTheme {
@@ -936,8 +940,10 @@ export class AircraftOverlayRenderer {
   private rigs: Record<AircraftType, AircraftRig>;
   private activeRigType: AircraftType | null = null;
   private activeLiveryKey = '';
-  // Colossal 1,050m Ancient Sky Kun sharing the exact same 1:1 3D scene & hardware depth buffer
+  // Colossal 1,680m Ancient Sky Kun + High-Altitude Snow-Mountain White Serpents + Hardware Terrain Depth Occlusion
   private kun: KunEntity;
+  private serpents: SnowSerpentFleet;
+  private terrainDepthMask: TerrainDepthOcclusionMesh;
 
   // Disposables
   private textures: THREE.Texture[] = [];
@@ -964,7 +970,7 @@ export class AircraftOverlayRenderer {
     });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    // Linear tone mapping here so the unified WebGL2 FS_FINAL pass applies one consistent ACES grade to sky, clouds, aircraft & Kun
+    // Linear tone mapping here so the unified WebGL2 FS_FINAL pass applies one consistent ACES grade to sky, clouds, aircraft, Kun & White Serpents
     this.renderer.toneMapping = THREE.LinearToneMapping;
     this.renderer.toneMappingExposure = 1.0;
 
@@ -972,8 +978,8 @@ export class AircraftOverlayRenderer {
     this.fog = new THREE.Fog(0xbfd4ea, 850, 3200);
     this.scene.fog = this.fog;
 
-    // Far plane 12000m so both 63m airliners and the 1,050m Sky Kun emerge naturally from distant cloud horizons
-    this.camera = new THREE.PerspectiveCamera(58, 16 / 9, 2.0, 12000);
+    // Far plane 65,000m (near 4.0m for rock-solid Z precision) synced with tightened 45 deg natural lens
+    this.camera = new THREE.PerspectiveCamera(45, 16 / 9, 4.0, 65000);
     this.camera.position.set(0, 0, 0);
     this.camera.quaternion.identity();
 
@@ -1125,6 +1131,12 @@ export class AircraftOverlayRenderer {
 
     this.kun = new KunEntity(maxAniso);
     this.scene.add(this.kun.root);
+
+    this.terrainDepthMask = new TerrainDepthOcclusionMesh();
+    this.scene.add(this.terrainDepthMask.mesh);
+
+    this.serpents = new SnowSerpentFleet();
+    this.scene.add(this.serpents.root);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -1993,6 +2005,10 @@ export class AircraftOverlayRenderer {
     localTerrainM = 0,
     inEverestNoFly = false,
     cloudBaseM = 1350,
+    serpentPoses: SerpentPose[] = [],
+    heightfield: AlpineHeightfield | null = null,
+    terrainEnabled = true,
+    peakScale = 1.0,
   ): AircraftRenderResult {
     const emptyKun: KunRenderResult = {
       active: false,
@@ -2012,6 +2028,7 @@ export class AircraftOverlayRenderer {
       screenY: 0.5,
       edgeAngleDeg: 0,
       kun: emptyKun,
+      serpentVisible: false,
     };
 
     // Render 3D sky entities at exact 1:1 WebGL2 framebuffer resolution for seamless volumetric cloud occlusion & distance blur
@@ -2026,6 +2043,8 @@ export class AircraftOverlayRenderer {
     if (!aircraftEnabled && !kunEnabled) {
       this.aircraftAnchor.visible = false;
       this.kun.root.visible = false;
+      this.serpents.root.visible = false;
+      this.terrainDepthMask.mesh.visible = false;
       this.renderer.clear();
       return empty;
     }
@@ -2034,7 +2053,11 @@ export class AircraftOverlayRenderer {
       this.elapsed += dt;
     }
 
-    // 1. Step & prepare Colossal 1,050m Ancient Sky Kun (all altitudes, from low mountain valleys to stratosphere)
+    // 1. Step & prepare Colossal 1,680m Ancient Sky Kun (samples exact terrain under Kun so it NEVER clips mountains!)
+    const terrainHeightAt =
+      heightfield && terrainEnabled
+        ? (wx: number, wz: number) => heightfield.heightAt(wx, wz, peakScale)
+        : undefined;
     const kunRes = this.kun.update(
       dt,
       flight,
@@ -2047,7 +2070,23 @@ export class AircraftOverlayRenderer {
       chasingKun,
       localTerrainM,
       cloudBaseM,
+      terrainHeightAt,
     );
+
+    // 1B. Update High-Altitude Snow-Mountain White Serpents (strictly respects kunEnabled / "隐藏生物" toggle)
+    const serpentVisible =
+      kunEnabled && terrainEnabled && serpentPoses.length > 0
+        ? this.serpents.update(
+            serpentPoses,
+            flight.x,
+            flight.alt,
+            flight.z,
+            basis,
+            true,
+            cel.night,
+            this.elapsed,
+          )
+        : ((this.serpents.root.visible = false), false);
 
     // 2. Step & prepare 1:1 Independent-Airway Aircraft (strictly altitude & airspace regulated)
     let aircraftActive = false;
@@ -2137,7 +2176,8 @@ export class AircraftOverlayRenderer {
       this.aircraftAnchor.visible = false;
     }
 
-    if (!aircraftVisible && !kunRes.visible) {
+    if (!aircraftVisible && !kunRes.visible && !serpentVisible) {
+      this.terrainDepthMask.mesh.visible = false;
       this.renderer.clear();
       return {
         active: aircraftActive,
@@ -2149,8 +2189,20 @@ export class AircraftOverlayRenderer {
         screenY: aircraftScreenY,
         edgeAngleDeg: aircraftEdgeAngleDeg,
         kun: kunRes,
+        serpentVisible: false,
       };
     }
+
+    // 2B. Update Hardware Z-Buffer Terrain Depth-Occlusion Mesh (pixel-perfectly occludes rear White Serpent coils & hidden flyers behind peaks!)
+    this.terrainDepthMask.update(
+      heightfield,
+      terrainEnabled,
+      peakScale,
+      flight.x,
+      flight.alt,
+      flight.z,
+      basis,
+    );
 
     // 3. Sync exact perspective FOV & aspect with the WebGL2 cloud ray-marcher!
     const fovDeg = (2 * Math.atan(tan[1]) * 180) / Math.PI;
@@ -2241,11 +2293,14 @@ export class AircraftOverlayRenderer {
       screenY: aircraftScreenY,
       edgeAngleDeg: aircraftEdgeAngleDeg,
       kun: kunRes,
+      serpentVisible,
     };
   }
 
   public dispose() {
     this.kun.dispose();
+    this.serpents.dispose();
+    this.terrainDepthMask.dispose();
     this.envRT.dispose();
     this.textures.forEach((t) => t.dispose());
     this.materials.forEach((m) => m.dispose());

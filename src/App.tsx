@@ -10,6 +10,7 @@ import {
 } from './engine/presets';
 import { DEFAULT_TERRAIN_CONFIG } from './engine/terrainHeightfield';
 import {
+  getLandmarkById,
   loadLandmarkCheckins,
   saveLandmarkCheckins,
   type FamousPeakId,
@@ -108,6 +109,11 @@ export default function App() {
     landmarkScreenX: 0.5,
     landmarkScreenY: 0.5,
     landmarkEdgeAngleDeg: 0,
+    serpentActive: false,
+    serpentName: '',
+    serpentDistanceM: 0,
+    serpentVisible: false,
+    lastCollider: 'none',
   });
 
   const [checkins, setCheckins] = useState<Record<string, LandmarkCheckinRecord>>(() =>
@@ -206,6 +212,10 @@ export default function App() {
         aircraftCanvas,
       );
       rendererRef.current = renderer;
+      const peakParam = new URLSearchParams(window.location.search).get('peak') as FamousPeakId | null;
+      if (peakParam && getLandmarkById(peakParam)) {
+        renderer.jumpToLandmark(peakParam);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '初始化 WebGL2 云海渲染失败');
     }
@@ -474,6 +484,17 @@ export default function App() {
       data-landmark-tracking={telemetry.landmarkTracking ? 'true' : 'false'}
       data-landmark-arrived={telemetry.landmarkArrived ? 'true' : 'false'}
       data-landmark-checkin-count={Object.keys(checkins).length}
+      data-serpent={
+        sky.kunEnabled
+          ? telemetry.serpentActive
+            ? telemetry.serpentVisible
+              ? 'visible'
+              : 'nearby'
+            : 'standby'
+          : 'off'
+      }
+      data-serpent-distance={telemetry.serpentActive ? Math.round(telemetry.serpentDistanceM) : 0}
+      data-collider={telemetry.lastCollider}
     >
       {/* Isolated WebGL2 Volumetric Cloud + 3D Alpine Terrain + Unified 3D Sky Entities Canvas Container */}
       <div ref={canvasMountRef} className="fixed inset-0 w-full h-full z-0" />

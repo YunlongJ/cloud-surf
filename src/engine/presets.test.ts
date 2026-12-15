@@ -42,6 +42,7 @@ import {
 } from './aircraftKinematics';
 import {
   KUN_LENGTH_M,
+  KUN_RENDER_SCALE,
   KUN_WINGSPAN_M,
   computeKunEscortAutopilot,
   computeKunViewTransform,
@@ -61,6 +62,7 @@ import {
   TERRAIN_PRESETS,
   TERRAIN_SPAN_M,
   computeSafeGroundFloorM,
+  computeTreeCanopyDispatch,
   generateAlpineHeightfield,
   generateTerrainDisplacementMap,
   sanitizeTerrainConfig,
@@ -83,6 +85,17 @@ import {
   isInEverestNoFlyZone,
   wrapTerrainDelta,
 } from './landmarks';
+import {
+  LOCKED_SERPENT_PEAK_ID,
+  SNOW_SERPENT_SPECS,
+  computeNearestSerpentView,
+  evaluateAllSerpents,
+} from './serpentKinematics';
+import {
+  PLAYER_SERPENT_BUFFER_M,
+  PLAYER_WATER_CLEARANCE_M,
+  resolveAllSolidCollisions,
+} from './collision';
 
 test('all natural cloud species have distinct meteorological defaults', () => {
   assert.ok(CLOUD_SPECIES_LIST.length >= 7);
@@ -121,8 +134,9 @@ test('computeViewportTan handles both portrait and landscape orientations safely
   const port = computeViewportTan(390, 844);
 
   assert.ok(land[0] > land[1], 'landscape tanX should exceed tanY');
+  assert.ok(land[1] > 0.36 && land[1] < 0.48, 'landscape vertical FOV uses natural ~45 deg cinematic lens');
   assert.ok(port[1] > port[0], 'portrait tanY should exceed tanX');
-  assert.ok(port[0] > 0.45 && port[1] <= 1.42, 'portrait FOV remains balanced and unclipped');
+  assert.ok(port[0] > 0.32 && port[1] <= 1.20, 'portrait FOV remains balanced and unclipped');
 });
 
 test('camera basis vectors remain orthonormal', () => {
@@ -512,8 +526,8 @@ test('spatial weather fronts materialize 34km ahead on the horizon and sweep smo
   assert.equal(completed, true, 'front should cleanly complete after sweeping behind camera');
 });
 
-test('colossal 1km Sky Kun swims independently, freezes on pause, and escort autopilot respects fighter speed cap', () => {
-  assert.ok(KUN_LENGTH_M >= 1000 && KUN_WINGSPAN_M >= 750);
+test('colossal 8.4km Sky Kun (5x scale) swims independently, freezes on pause, and escort autopilot respects fighter speed cap', () => {
+  assert.ok(KUN_LENGTH_M >= 8000 && KUN_WINGSPAN_M >= 6000);
   const flight = { ...INITIAL_FLIGHT, x: 0, z: 0, alt: 4100, yaw: 0, pitch: 0, roll: 0, speed: 180 };
   let basis = computeCameraBasis(flight.yaw, flight.pitch, flight.roll);
   const tan = computeViewportTan(375, 812);
@@ -521,7 +535,7 @@ test('colossal 1km Sky Kun swims independently, freezes on pause, and escort aut
   let kun = spawnKunEncounter(flight, basis, 0, () => 0.4, true);
   assert.equal(kun.active, true);
   const initView = computeKunViewTransform(kun, flight, basis, tan);
-  assert.ok(initView.distanceM > 1000 && initView.distanceM < 5000, `initial Kun distance ${initView.distanceM}m`);
+  assert.ok(initView.distanceM > 3500 && initView.distanceM < 12000, `initial Kun distance ${initView.distanceM}m`);
 
   // Pause cleanly freezes Kun coordinates and wing-beat clock
   const frozen = stepKunEncounter(kun, flight, basis, 0.1, () => 0.5, true, false);
@@ -552,7 +566,7 @@ test('colossal 1km Sky Kun swims independently, freezes on pause, and escort aut
     minDist = Math.min(minDist, dist);
     if (ap.caughtUp) everCaught = true;
   }
-  assert.ok(minDist < 1200, `expected escort to close within 1200m of 1km Sky Kun, got ${minDist.toFixed(0)}m`);
+  assert.ok(minDist < 5400, `expected escort to close within 5400m of 8.4km Sky Kun, got ${minDist.toFixed(0)}m`);
   assert.equal(everCaught, true, 'escort autopilot should achieve scenic megalophobia formation');
 });
 
@@ -621,6 +635,22 @@ test('terrain presets, config sanitization, and safe ground floor enforce valid 
   assert.ok(computeSafeGroundFloorM(1400, DEFAULT_TERRAIN_CONFIG) >= 1475);
   assert.ok(computeSafeGroundFloorM(-80, archipelago.config) >= archipelago.config.waterLevelM + 75);
   assert.equal(computeSafeGroundFloorM(2200, { ...DEFAULT_TERRAIN_CONFIG, enabled: false }), 180);
+
+  // Optimized procedural tree canopy dispatch skips completely at high altitude / steep sky pitch and trims GPU grid budget
+  const highAltTrees = computeTreeCanopyDispatch(8560, 1680, 1.0, 0.0, 'high', false);
+  assert.equal(highAltTrees.enabled, false, 'trees must skip draw call over Mount Everest (8,560m)');
+  assert.equal(highAltTrees.vertexCount, 0);
+
+  const skyLookTrees = computeTreeCanopyDispatch(2800, 1680, 1.0, 0.62, 'high', false);
+  assert.equal(skyLookTrees.enabled, false, 'trees must skip draw call when looking steeply upward above treeline');
+
+  const valleyHigh = computeTreeCanopyDispatch(1200, 1680, 1.0, -0.1, 'high', false);
+  const valleyAuto = computeTreeCanopyDispatch(1200, 1680, 1.0, -0.1, 'auto', false);
+  const valleyLow = computeTreeCanopyDispatch(1200, 1680, 1.0, -0.1, 'low', false);
+  assert.equal(valleyHigh.enabled, true);
+  assert.ok(valleyHigh.vertexCount <= 108 * 108 * 3 && valleyHigh.vertexCount > 0);
+  assert.ok(valleyAuto.vertexCount < valleyHigh.vertexCount);
+  assert.ok(valleyLow.vertexCount < valleyAuto.vertexCount);
 });
 
 test('3D cloud-cleaving wake parts clouds cleanly while vortex collar and mist are strictly transient', () => {
@@ -833,6 +863,269 @@ test('aircraft strictly obey altitude envelopes & Mount Everest no-fly zone whil
     );
   }
 });
+
+test('colossal 5x Snow-Mountain White Serpent is locked strictly to a single snow peak (Mount Everest), actively slithers, and never clips terrain', () => {
+  assert.equal(LOCKED_SERPENT_PEAK_ID, 'everest', 'White Serpent must be locked to a single designated snow peak');
+  assert.equal(SNOW_SERPENT_SPECS.length, 1, 'ONLY ONE mountain peak may host a White Serpent at any time');
+  assert.equal(SNOW_SERPENT_SPECS[0].landmarkId, LOCKED_SERPENT_PEAK_ID);
+  const hf = generateAlpineHeightfield(256, TERRAIN_SPAN_M);
+  const posesT0 = evaluateAllSerpents(hf, 1.0, 0.0);
+  const posesT4 = evaluateAllSerpents(hf, 1.0, 4.0);
+  assert.equal(posesT0.length, 1);
+
+  const everestT0 = posesT0[0];
+  const everestT4 = posesT4[0];
+  assert.equal(everestT0.spec.landmarkId, 'everest', 'Mount Everest should host the single locked colossal White Serpent');
+  assert.ok(
+    everestT0.actualLengthM >= 18000 && everestT0.actualLengthM <= 36000,
+    `Everest serpent actual 3D length expected ~23km+, got ${everestT0.actualLengthM.toFixed(0)}m`,
+  );
+  assert.ok(everestT0.collisionSegments.length >= 50, 'serpent should expose dense 3-coil solid collision capsules');
+
+  // Verify active living movement between t=0s and t=4s: head patrol, mid-spine muscular slither, and gaze swing!
+  const headMoveM = Math.hypot(
+    everestT4.headPos[0] - everestT0.headPos[0],
+    everestT4.headPos[1] - everestT0.headPos[1],
+    everestT4.headPos[2] - everestT0.headPos[2],
+  );
+  const midIdx = Math.floor(everestT0.spine.length * 0.45);
+  const midMoveM = Math.hypot(
+    everestT4.spine[midIdx].x - everestT0.spine[midIdx].x,
+    everestT4.spine[midIdx].y - everestT0.spine[midIdx].y,
+    everestT4.spine[midIdx].z - everestT0.spine[midIdx].z,
+  );
+  const gazeDot =
+    everestT0.headFwd[0] * everestT4.headFwd[0] +
+    everestT0.headFwd[1] * everestT4.headFwd[1] +
+    everestT0.headFwd[2] * everestT4.headFwd[2];
+  assert.ok(headMoveM > 40, `White Serpent head should actively patrol/move over 4s, moved ${headMoveM.toFixed(1)}m`);
+  assert.ok(midMoveM > 80, `White Serpent mid-body should actively slither/crawl over 4s, moved ${midMoveM.toFixed(1)}m`);
+  assert.ok(gazeDot < 0.995, `White Serpent head gaze should turn/scan over 4s, dot=${gazeDot.toFixed(4)}`);
+
+  // Verify every 5x Snow-Mountain White Serpent matches monumental proportions AND never sinks into terrain at t=0 or t=4!
+  for (const poses of [posesT0, posesT4]) {
+    for (const pose of poses) {
+      const { spec } = pose;
+      const trunkDiam = spec.maxRadiusM * 2;
+      assert.ok(spec.lengthM >= 17000 && spec.lengthM <= 25000, `${spec.name} length ${spec.lengthM}m out of 5x range`);
+      assert.ok(trunkDiam >= 220 && trunkDiam <= 400, `${spec.name} trunk diameter ${trunkDiam}m out of 5x range`);
+      assert.ok(spec.headLengthM >= 600 && spec.headLengthM <= 760, `${spec.name} head length ${spec.headLengthM}m out of 5x range`);
+      assert.ok(spec.headWidthM >= 300 && spec.headWidthM <= 360, `${spec.name} head width ${spec.headWidthM}m out of 5x range`);
+      assert.ok(spec.eyeDiameterM >= 52 && spec.eyeDiameterM <= 72, `${spec.name} eye diameter ${spec.eyeDiameterM}m out of 5x range`);
+      assert.ok(spec.scaleWidthM >= 40 && spec.scaleWidthM <= 58, `${spec.name} scale width ${spec.scaleWidthM}m out of 5x range`);
+      assert.ok(spec.coilArcRad >= Math.PI * 5.8, `${spec.name} should coil 3 full turns around the mountain`);
+
+      for (const node of pose.spine) {
+        const exactGround = hf.heightAt(node.x, node.z, 1.0);
+        assert.ok(
+          node.y >= exactGround + node.radius * 0.72,
+          `${spec.name} node s=${node.s.toFixed(2)} clipped terrain (${node.y.toFixed(1)}m vs ground ${exactGround.toFixed(1)}m + r=${node.radius.toFixed(1)}m)`,
+        );
+      }
+      assert.ok(pose.headPos[1] > 2600, `${spec.name} head expected perched on high snow summit, got ${pose.headPos[1].toFixed(0)}m`);
+    }
+  }
+
+  // Framing view & occlusion segment resolve Everest White Serpent cleanly when near Everest
+  const everest = getLandmarkById('everest')!;
+  const nearEverest = { ...INITIAL_FLIGHT, ...computeLandmarkJumpFlight(everest, 1.0) };
+  const view = computeNearestSerpentView(posesT4, nearEverest, 16 / 9);
+  assert.equal(view.active, true);
+  assert.equal(view.spec?.id, everestT4.spec.id);
+  const segs = computeEntityOcclusionSegments(nearEverest, null, null, posesT4, true);
+  assert.equal(segs.serpEnd[3], 1, 'occlusion segment should activate for nearby 5x White Serpent');
+});
+
+test('upgraded 5x (8,400m) Sky Kun has magnified scale and clears Mount Everest terrain without clipping', () => {
+  assert.ok(KUN_RENDER_SCALE >= 7.5, `expected KUN_RENDER_SCALE >= 7.5, got ${KUN_RENDER_SCALE}`);
+  assert.ok(KUN_LENGTH_M >= 8000, `expected KUN_LENGTH_M >= 8000m, got ${KUN_LENGTH_M}`);
+  assert.ok(KUN_WINGSPAN_M >= 6000, `expected KUN_WINGSPAN_M >= 6000m, got ${KUN_WINGSPAN_M}`);
+
+  const hf = generateAlpineHeightfield(256, TERRAIN_SPAN_M);
+  const everest = getLandmarkById('everest')!;
+  const everestPeakH = hf.heightAt(everest.worldX, everest.worldZ, 1.0);
+  const flight = {
+    ...INITIAL_FLIGHT,
+    x: everest.worldX - 5800,
+    z: everest.worldZ,
+    alt: everestPeakH + 600,
+    yaw: Math.PI / 2,
+    pitch: 0,
+    roll: 0,
+  };
+  const basis = computeCameraBasis(flight.yaw, flight.pitch, flight.roll);
+  let kun = spawnKunEncounter(flight, basis, 0, () => 0.4, true, everestPeakH);
+  // Place Kun intentionally low directly over Everest summit and verify terrain avoidance lifts it safely!
+  kun = { ...kun, wx: everest.worldX, wz: everest.worldZ, wy: everestPeakH - 100, baseAlt: everestPeakH - 100 };
+  for (let i = 0; i < 65; i++) {
+    kun = stepKunEncounter(
+      kun,
+      flight,
+      basis,
+      0.1,
+      () => 0.5,
+      false,
+      true,
+      everestPeakH,
+      (x, z) => hf.heightAt(x, z, 1.0),
+    );
+  }
+  const terrainUnderKun = hf.heightAt(kun.wx, kun.wz, 1.0);
+  assert.ok(
+    kun.wy >= terrainUnderKun + 850,
+    `8,400m Sky Kun must clear Everest terrain (${kun.wy.toFixed(0)}m vs ${terrainUnderKun.toFixed(0)}m)`,
+  );
+});
+
+test('solid-body anti-clipping collision solver blocks piercing terrain, water, White Serpents, Sky Kun, and aircraft', () => {
+  const hf = generateAlpineHeightfield(256, TERRAIN_SPAN_M);
+  const everest = getLandmarkById('everest')!;
+  const serpents = evaluateAllSerpents(hf, 1.0, 1.0);
+  const evSerp = serpents.find((p) => p.spec.landmarkId === 'everest')!;
+
+  // 1. Terrain cliff face collision: diving straight into Mount Everest's flank pushes player cleanly outward
+  const flankX = everest.worldX - 420;
+  const flankZ = everest.worldZ - 260;
+  const flankGround = hf.heightAt(flankX, flankZ, 1.0);
+  const insideCliff = {
+    ...INITIAL_FLIGHT,
+    x: flankX,
+    z: flankZ,
+    alt: flankGround - 40,
+    yaw: 0.7,
+    pitch: -0.25,
+  };
+  const terrainHit = resolveAllSolidCollisions(
+    insideCliff,
+    hf,
+    DEFAULT_TERRAIN_CONFIG,
+    [],
+    null,
+    false,
+    null,
+    false,
+  );
+  assert.equal(terrainHit.collided, true, 'entering mountain rock must trigger solid pushback');
+  assert.equal(terrainHit.collider, 'terrain');
+  assert.ok(
+    terrainHit.alt >= hf.heightAt(terrainHit.x, terrainHit.z, 1.0) + 32,
+    'resolved position must stay cleanly outside terrain surface',
+  );
+
+  // 2. Water surface collision: trying to dive under lake surface enforces water clearance
+  const underwater = { ...INITIAL_FLIGHT, x: 0, z: 0, alt: DEFAULT_TERRAIN_CONFIG.waterLevelM - 15, pitch: -0.4 };
+  const waterHit = resolveAllSolidCollisions(
+    underwater,
+    hf,
+    DEFAULT_TERRAIN_CONFIG,
+    [],
+    null,
+    false,
+    null,
+    false,
+  );
+  assert.equal(waterHit.collided, true);
+  assert.equal(waterHit.collider, 'water');
+  assert.ok(waterHit.alt >= DEFAULT_TERRAIN_CONFIG.waterLevelM + PLAYER_WATER_CLEARANCE_M - 1);
+
+  // 3. Snow-Mountain White Serpent solid collision: flying straight into Everest White Serpent's reared head pushes camera outside!
+  const intoHead = {
+    ...INITIAL_FLIGHT,
+    x: evSerp.headPos[0] + 4,
+    alt: evSerp.headPos[1] + 2,
+    z: evSerp.headPos[2] + 4,
+  };
+  const serpHit = resolveAllSolidCollisions(
+    intoHead,
+    hf,
+    DEFAULT_TERRAIN_CONFIG,
+    serpents,
+    null,
+    true,
+    null,
+    false,
+  );
+  assert.equal(serpHit.collided, true, 'flying into White Serpent head must be blocked');
+  assert.equal(serpHit.collider, 'serpent');
+  const distToHead = Math.hypot(
+    serpHit.x - evSerp.headPos[0],
+    serpHit.alt - evSerp.headPos[1],
+    serpHit.z - evSerp.headPos[2],
+  );
+  assert.ok(
+    distToHead >= evSerp.collisionSegments[0].radius + PLAYER_SERPENT_BUFFER_M - 6,
+    `resolved distance to serpent head (${distToHead.toFixed(1)}m) must clear solid body`,
+  );
+
+  // 4. 8,400m (5x) Sky Kun solid collision: flying into Kun's colossal torso OR swept pectoral wing pushes camera cleanly outside!
+  const skyFlight = { ...INITIAL_FLIGHT, x: 0, z: 0, alt: 5500, yaw: 0, pitch: 0, roll: 0 };
+  const skyBasis = computeCameraBasis(0, 0, 0);
+  const kun = {
+    ...spawnKunEncounter(skyFlight, skyBasis, 0, () => 0.4, true, 0),
+    wx: 0,
+    wy: 5500,
+    wz: 0,
+    vx: 0,
+    vy: 0,
+    vz: 60,
+    yaw: 0,
+    pitch: 0,
+    bank: 0,
+    swimPhase: 0,
+  };
+  const intoKunTorso = { ...skyFlight, x: 90, alt: 5550, z: 120 };
+  const kunTorsoHit = resolveAllSolidCollisions(
+    intoKunTorso,
+    hf,
+    { ...DEFAULT_TERRAIN_CONFIG, enabled: false },
+    [],
+    kun,
+    true,
+    null,
+    false,
+  );
+  assert.equal(kunTorsoHit.collided, true, 'flying into 8,400m Sky Kun torso must be blocked');
+  assert.equal(kunTorsoHit.collider, 'kun');
+  assert.ok(Math.hypot(kunTorsoHit.x, kunTorsoHit.alt - 5500) >= 650, 'player pushed outside 5x Sky Kun hull radius');
+
+  // Swept mid-wing check (+1,750m lateral, -80m longitudinal along the swept pectoral fin)
+  const intoKunWing = { ...skyFlight, x: 1750, alt: 5460, z: -80 };
+  const kunWingHit = resolveAllSolidCollisions(
+    intoKunWing,
+    hf,
+    { ...DEFAULT_TERRAIN_CONFIG, enabled: false },
+    [],
+    kun,
+    true,
+    null,
+    false,
+  );
+  assert.equal(kunWingHit.collided, true, 'flying into 8,400m Sky Kun swept wing must be blocked');
+  assert.equal(kunWingHit.collider, 'kun');
+
+  // 5. Aircraft solid collision: flying straight into active airliner pushes camera outside fuselage capsule
+  const air = {
+    ...spawnRandomAircraftEncounter(skyFlight, skyBasis, 0, () => 0.1, true, undefined, 0, false),
+    wx: 0,
+    wy: 5500,
+    wz: 0,
+    yaw: 0,
+  };
+  const intoAir = { ...skyFlight, x: 3, alt: 5502, z: 4 };
+  const airHit = resolveAllSolidCollisions(
+    intoAir,
+    hf,
+    { ...DEFAULT_TERRAIN_CONFIG, enabled: false },
+    [],
+    null,
+    false,
+    air,
+    true,
+  );
+  assert.equal(airHit.collided, true, 'flying into active aircraft must be blocked');
+  assert.equal(airHit.collider, 'aircraft');
+});
+
 
 
 

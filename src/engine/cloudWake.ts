@@ -1,6 +1,7 @@
 import { clamp, computeCloudDeckTopM, smoothstep, WORLD_WRAP } from './presets';
 import type { AircraftEncounterState } from './aircraftKinematics';
 import type { KunEncounterState } from './kunKinematics';
+import type { SerpentPose } from './serpentKinematics';
 import type { CloudShapeParams, FlightState } from './types';
 
 /** Number of GPU 3D wake capsule segments passed to FS_CLOUD and FS_COMPOSITE */
@@ -308,41 +309,41 @@ export function packWakeUniforms(
     }
   }
 
-  // 3. Colossal 1,050m Ancient Sky Kun cloud-parting canyon (slots 6..7: clean body cleave + wing-stroke pulsing wake)
+  // 3. Colossal 8,400m Ancient Sky Kun cloud-parting canyon (slots 6..7: clean body cleave + wing-stroke pulsing wake)
   if (idx < MAX_WAKE_CAPSULES && kunEnabled && kun && kun.active && kun.visibilityAlpha > 0.05) {
     const dx = kun.wx - flight.x;
     const dy = kun.wy - flight.alt;
     const dz = kun.wz - flight.z;
     const dist = Math.hypot(dx, dy, dz);
-    if (dist < 22000) {
+    if (dist < 62000) {
       const vLen = Math.hypot(kun.vx, kun.vy, kun.vz) || 1;
       const fx = kun.vx / vLen;
       const fy = kun.vy / vLen;
       const fz = kun.vz / vLen;
 
-      // Primary 1,050m body cleave capsule (clean parting with minimal vortex rim)
+      // Primary 8,400m body cleave capsule (cleaves a colossal ~4 km sky canyon through cloud decks!)
       const o1 = idx * 4;
-      outA[o1 + 0] = dx + fx * 460;
-      outA[o1 + 1] = dy + fy * 460;
-      outA[o1 + 2] = dz + fz * 460;
-      outA[o1 + 3] = 290;
-      outB[o1 + 0] = dx - fx * 540;
-      outB[o1 + 1] = dy - fy * 540;
-      outB[o1 + 2] = dz - fz * 540;
+      outA[o1 + 0] = dx + fx * 3800;
+      outA[o1 + 1] = dy + fy * 3800;
+      outA[o1 + 2] = dz + fz * 3800;
+      outA[o1 + 3] = 1950;
+      outB[o1 + 0] = dx - fx * 4300;
+      outB[o1 + 1] = dy - fy * 4300;
+      outB[o1 + 2] = dz - fz * 4300;
       outB[o1 + 3] = clamp(kun.visibilityAlpha * 1.0, 0, 1);
       vortexBuf[idx] = 0.16 * kun.visibilityAlpha;
       idx++;
 
-      // Trailing billowing 1.8km cloud-sea canyon pulsing transiently with the Kun's slow wing-stroke
+      // Trailing billowing 11 km cloud-sea canyon pulsing transiently with the Kun's slow wing-stroke
       if (idx < MAX_WAKE_CAPSULES) {
         const o2 = idx * 4;
-        outA[o2 + 0] = dx - fx * 520;
-        outA[o2 + 1] = dy - fy * 520;
-        outA[o2 + 2] = dz - fz * 520;
-        outA[o2 + 3] = 350;
-        outB[o2 + 0] = dx - fx * 2250;
-        outB[o2 + 1] = dy - fy * 2250;
-        outB[o2 + 2] = dz - fz * 2250;
+        outA[o2 + 0] = dx - fx * 4200;
+        outA[o2 + 1] = dy - fy * 4200;
+        outA[o2 + 2] = dz - fz * 4200;
+        outA[o2 + 3] = 2200;
+        outB[o2 + 0] = dx - fx * 11500;
+        outB[o2 + 1] = dy - fy * 11500;
+        outB[o2 + 2] = dz - fz * 11500;
         outB[o2 + 3] = clamp(kun.visibilityAlpha * 0.72, 0, 1);
         const wingStrokePulse = 0.15 + 0.45 * Math.pow(Math.abs(Math.sin(kun.swimPhase)), 1.6);
         vortexBuf[idx] = wingStrokePulse * kun.visibilityAlpha;
@@ -359,21 +360,28 @@ export interface PackedOcclusionUniforms {
   airEnd: Float32Array;
   kunStart: Float32Array;
   kunEnd: Float32Array;
+  serpStart: Float32Array;
+  serpEnd: Float32Array;
 }
 
 /**
- * Builds camera-relative 3D bounding segments for Aircraft & Colossal Sky Kun so FS_COMPOSITE
- * can compute exact per-pixel foreground volumetric cloud occlusion & distance blur!
+ * Builds camera-relative 3D bounding segments for Aircraft, Colossal 1,680m Sky Kun,
+ * and nearest Snow-Mountain White Serpent so FS_COMPOSITE computes exact per-pixel
+ * foreground volumetric cloud occlusion & distance haze!
  */
 export function computeEntityOcclusionSegments(
   flight: FlightState,
   aircraft: AircraftEncounterState | null,
   kun: KunEncounterState | null,
+  serpents?: SerpentPose[],
+  creaturesEnabled = true,
 ): PackedOcclusionUniforms {
   const airStart = new Float32Array([0, 0, 0, 1]);
   const airEnd = new Float32Array([0, 0, 0, 0]);
   const kunStart = new Float32Array([0, 0, 0, 1]);
   const kunEnd = new Float32Array([0, 0, 0, 0]);
+  const serpStart = new Float32Array([0, 0, 0, 1]);
+  const serpEnd = new Float32Array([0, 0, 0, 0]);
 
   if (aircraft && aircraft.active && aircraft.visibilityAlpha > 0.01) {
     const dx = aircraft.wx - flight.x;
@@ -396,7 +404,7 @@ export function computeEntityOcclusionSegments(
     airEnd[3] = 1;
   }
 
-  if (kun && kun.active && kun.visibilityAlpha > 0.01) {
+  if (creaturesEnabled && kun && kun.active && kun.visibilityAlpha > 0.01) {
     const dx = kun.wx - flight.x;
     const dy = kun.wy - flight.alt;
     const dz = kun.wz - flight.z;
@@ -404,15 +412,42 @@ export function computeEntityOcclusionSegments(
     const fx = kun.vx / vLen;
     const fy = kun.vy / vLen;
     const fz = kun.vz / vLen;
-    kunStart[0] = dx + fx * 520;
-    kunStart[1] = dy + fy * 520;
-    kunStart[2] = dz + fz * 520;
-    kunStart[3] = 460;
-    kunEnd[0] = dx - fx * 580;
-    kunEnd[1] = dy - fy * 580;
-    kunEnd[2] = dz - fz * 580;
+    kunStart[0] = dx + fx * 4100;
+    kunStart[1] = dy + fy * 4100;
+    kunStart[2] = dz + fz * 4100;
+    kunStart[3] = 3400;
+    kunEnd[0] = dx - fx * 4600;
+    kunEnd[1] = dy - fy * 4600;
+    kunEnd[2] = dz - fz * 4600;
     kunEnd[3] = 1;
   }
 
-  return { airStart, airEnd, kunStart, kunEnd };
+  if (creaturesEnabled && serpents && serpents.length > 0) {
+    let best: SerpentPose | null = null;
+    let bestD2 = Infinity;
+    for (const s of serpents) {
+      const dx = wrapSignedDelta(s.center[0], flight.x);
+      const dy = s.center[1] - flight.alt;
+      const dz = wrapSignedDelta(s.center[2], flight.z);
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = s;
+      }
+    }
+    if (best && bestD2 < 56000 * 56000 && best.spine.length >= 2) {
+      const head = best.headPos;
+      const tail = best.spine[best.spine.length - 1];
+      serpStart[0] = wrapSignedDelta(head[0], flight.x);
+      serpStart[1] = head[1] - flight.alt;
+      serpStart[2] = wrapSignedDelta(head[2], flight.z);
+      serpStart[3] = Math.max(1400, best.boundRadius * 0.72);
+      serpEnd[0] = wrapSignedDelta(tail.x, flight.x);
+      serpEnd[1] = tail.y - flight.alt;
+      serpEnd[2] = wrapSignedDelta(tail.z, flight.z);
+      serpEnd[3] = 1;
+    }
+  }
+
+  return { airStart, airEnd, kunStart, kunEnd, serpStart, serpEnd };
 }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { clamp, smoothstep, type CameraBasis, type CelestialState } from './presets';
 import { worldVecToThreeView } from './aircraftKinematics';
 import {
+  KUN_RENDER_SCALE,
   computeKunViewTransform,
   createInitialKunEncounter,
   spawnKunEncounter,
@@ -75,9 +76,9 @@ function createKunBodyGeometry(): THREE.BufferGeometry {
     { z: 452, halfW: 6.5, topH: 6.2, botH: 5.5, centerY: -1, keelHeight: 0.6, pleatStrength: 0.0, jawGroove: 0.0, browBump: 0.0 },
   ];
 
-  // Smoothly densify to 49 stations via Catmull-Rom interpolation for ultra-silky organic silhouette
+  // Smoothly densify to 65 stations via Catmull-Rom interpolation for ultra-silky organic silhouette at 1,680m scale
   const denseStations: BodyStation[] = [];
-  const subSteps = 3;
+  const subSteps = 4;
   for (let i = 0; i < stations.length - 1; i++) {
     const s0 = stations[Math.max(0, i - 1)];
     const s1 = stations[i];
@@ -108,7 +109,7 @@ function createKunBodyGeometry(): THREE.BufferGeometry {
     }
   }
 
-  const radialSegs = 44;
+  const radialSegs = 56;
   const ringVerts = radialSegs + 1;
   const positions: number[] = [];
   const uvs: number[] = [];
@@ -998,15 +999,17 @@ export class KunEntity {
         color: 0xdbe7f2,
         map: hideTex.map,
         bumpMap: hideTex.bumpMap,
-        bumpScale: 4.2,
+        bumpScale: 5.6,
         roughnessMap: hideTex.roughnessMap,
-        roughness: 0.46,
-        metalness: 0.18,
-        clearcoat: 0.42,
-        clearcoatRoughness: 0.3,
+        roughness: 0.44,
+        metalness: 0.2,
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.24,
+        iridescence: 0.24,
+        iridescenceIOR: 1.42,
         emissive: 0x6ce8ff,
         emissiveMap: hideTex.emissiveMap,
-        emissiveIntensity: 0.72,
+        emissiveIntensity: 0.78,
         transparent: false,
       }),
     );
@@ -1153,21 +1156,128 @@ export class KunEntity {
       this.root.add(fin);
     }
 
-    // Part E: Twin Sweeping Ancient Celestial Horn-Crests + 4 Pairs of Flowing Whisker-Barbels (长须)
+    // Continuous translucent celestial dorsal sail webbing spanning between the 13 bony dorsal spine-crests
+    {
+      const sailPos: number[] = [];
+      const sailUvs: number[] = [];
+      const sailIdx: number[] = [];
+      for (let i = 0; i < dorsalSpecs.length; i++) {
+        const sp = dorsalSpecs[i];
+        const u = i / (dorsalSpecs.length - 1);
+        sailPos.push(0, sp.y - 5, sp.z);
+        sailUvs.push(u, 0);
+        sailPos.push(0, sp.y + sp.h * 0.72, sp.z + sp.len * 0.28);
+        sailUvs.push(u, 1);
+      }
+      for (let i = 0; i < dorsalSpecs.length - 1; i++) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = (i + 1) * 2;
+        const d = c + 1;
+        sailIdx.push(a, c, b, b, c, d);
+      }
+      const sailGeo = this.trackGeo(new THREE.BufferGeometry());
+      sailGeo.setAttribute('position', new THREE.Float32BufferAttribute(sailPos, 3));
+      sailGeo.setAttribute('uv', new THREE.Float32BufferAttribute(sailUvs, 2));
+      sailGeo.setIndex(sailIdx);
+      sailGeo.computeVertexNormals();
+      const sailMesh = new THREE.Mesh(sailGeo, this.veilMat);
+      sailMesh.frustumCulled = false;
+      sailMesh.renderOrder = 2;
+      this.root.add(sailMesh);
+    }
+
+    // Part D2: Physical 3D Sculpted Opercular Gill-Slit Arches + Wing Leading-Edge Spurs & Fin-Ray Ribs
+    const gillGlowMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x70ecff,
+        transparent: true,
+        opacity: 0.72,
+      }),
+    );
+    enhanceKunMaterial(gillGlowMat, this.uniforms);
+
+    const ribGeo = this.trackGeo(new THREE.CylinderGeometry(1.15, 2.6, 1.0, 7));
+    ribGeo.rotateZ(Math.PI * 0.5);
+    const spurGeo = this.trackGeo(new THREE.ConeGeometry(4.2, 22, 6));
+
     for (const side of [-1, 1] as const) {
-      // Sweeping obsidian-bronze crown horn-antlers curving heroically back from the vaulted brow
+      // 5 pairs of sculpted curved opercular gill-arch plates with inner bioluminescent mist slits
+      for (let g = 0; g < 5; g++) {
+        const gz = -275 + g * 24;
+        const archCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(side * (79 - g * 0.6), 24 - g * 1.4, gz - 7),
+          new THREE.Vector3(side * (85 - g * 0.5), 0, gz + 2),
+          new THREE.Vector3(side * (76 - g * 0.8), -26 + g * 1.2, gz - 5),
+        ]);
+        const archGeo = this.trackGeo(new THREE.TubeGeometry(archCurve, 12, 2.6 - g * 0.16, 7, false));
+        const archMesh = new THREE.Mesh(archGeo, boneMat);
+        archMesh.frustumCulled = false;
+        this.root.add(archMesh);
+
+        const glowGeo = this.trackGeo(new THREE.TubeGeometry(archCurve, 10, 1.25, 6, false));
+        const glowMesh = new THREE.Mesh(glowGeo, gillGlowMat);
+        glowMesh.position.set(-side * 1.4, 0, -2.5);
+        glowMesh.frustumCulled = false;
+        this.root.add(glowMesh);
+      }
+
+      // 8 sculpted radiating structural fin-ray ribs & 5 armored leading-edge bone spurs along each 630m wing-fin!
+      for (let r = 0; r < 8; r++) {
+        const f = (r + 0.5) / 8;
+        const spanMid = 86 + f * 265;
+        const yMid = -12 + f * 58;
+        const zLead = -192 + f * 245;
+        const chord = 205 * (1 - f * 0.78);
+        const rib = new THREE.Mesh(ribGeo, boneMat);
+        rib.position.set(side * spanMid, yMid + 5.5 - f * 2.5, zLead + chord * 0.42);
+        rib.scale.set(chord * 0.72, 1.15 - f * 0.4, 1.15 - f * 0.4);
+        rib.rotation.y = side * (-0.52 - f * 0.25);
+        rib.rotation.z = side * (0.14 + f * 0.14);
+        rib.frustumCulled = false;
+        this.root.add(rib);
+      }
+      for (let sp = 0; sp < 5; sp++) {
+        const f = 0.14 + sp * 0.17;
+        const spur = new THREE.Mesh(spurGeo, boneMat);
+        spur.position.set(side * (76 + f * 280), -11 + f * 62, -196 + f * 255);
+        spur.rotation.x = -Math.PI * 0.36;
+        spur.rotation.z = -side * 0.58;
+        const sc = 1.15 - sp * 0.14;
+        spur.scale.setScalar(sc);
+        spur.frustumCulled = false;
+        this.root.add(spur);
+      }
+    }
+
+    // Part E: Twin Branched Ancient Celestial Antler-Horns + 4 Pairs of Flowing Whisker-Barbels (长须)
+    const corneaMat = this.trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        roughness: 0.04,
+        metalness: 0.0,
+        transparent: true,
+        opacity: 0.34,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.02,
+        depthWrite: false,
+      }),
+    );
+    enhanceKunMaterial(corneaMat, this.uniforms);
+
+    for (const side of [-1, 1] as const) {
+      // Sweeping obsidian-bronze primary crown horn-antlers curving heroically back from the vaulted brow
       const hornCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(side * 34, 48, -360),
-        new THREE.Vector3(side * 58, 76, -305),
-        new THREE.Vector3(side * 78, 92, -225),
-        new THREE.Vector3(side * 86, 84, -148),
+        new THREE.Vector3(side * 60, 78, -300),
+        new THREE.Vector3(side * 82, 98, -218),
+        new THREE.Vector3(side * 94, 88, -132),
       ]);
-      const hornGeo = this.trackGeo(new THREE.TubeGeometry(hornCurve, 20, 6.2, 10, false));
-      // Taper horn cleanly to an ancient sculptural tip
+      const hornGeo = this.trackGeo(new THREE.TubeGeometry(hornCurve, 24, 6.6, 12, false));
       const hPos = hornGeo.attributes.position;
       for (let i = 0; i < hPos.count; i++) {
-        const ringIdx = Math.floor(i / 11);
-        const t = clamp(ringIdx / 20, 0, 1);
+        const ringIdx = Math.floor(i / 13);
+        const t = clamp(ringIdx / 24, 0, 1);
         const center = hornCurve.getPoint(t);
         const scale = Math.pow(1 - t, 0.72) * 0.92 + 0.08;
         hPos.setXYZ(
@@ -1182,18 +1292,43 @@ export class KunEntity {
       hornMesh.frustumCulled = false;
       this.root.add(hornMesh);
 
-      // Primary long flowing snout whisker-barbel (255m long, rippling gracefully in the wind!)
+      // Secondary upper branched ancient antler tine curving gracefully skyward
+      const tineCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 62, 79, -292),
+        new THREE.Vector3(side * 76, 110, -258),
+        new THREE.Vector3(side * 84, 130, -214),
+      ]);
+      const tineGeo = this.trackGeo(new THREE.TubeGeometry(tineCurve, 14, 3.6, 9, false));
+      const tPos = tineGeo.attributes.position;
+      for (let i = 0; i < tPos.count; i++) {
+        const ringIdx = Math.floor(i / 10);
+        const t = clamp(ringIdx / 14, 0, 1);
+        const center = tineCurve.getPoint(t);
+        const scale = Math.pow(1 - t, 0.75) * 0.88 + 0.12;
+        tPos.setXYZ(
+          i,
+          center.x + (tPos.getX(i) - center.x) * scale,
+          center.y + (tPos.getY(i) - center.y) * scale,
+          center.z + (tPos.getZ(i) - center.z) * scale,
+        );
+      }
+      tineGeo.computeVertexNormals();
+      const tineMesh = new THREE.Mesh(tineGeo, boneMat);
+      tineMesh.frustumCulled = false;
+      this.root.add(tineMesh);
+
+      // Primary long flowing snout whisker-barbel (rippling gracefully in the wind!)
       const whiskerCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(side * 38, -8, -462),
         new THREE.Vector3(side * 88, -26, -380),
         new THREE.Vector3(side * 126, -12, -275),
         new THREE.Vector3(side * 142, 14, -172),
       ]);
-      const wGeo = this.trackGeo(new THREE.TubeGeometry(whiskerCurve, 22, 2.8, 7, false));
+      const wGeo = this.trackGeo(new THREE.TubeGeometry(whiskerCurve, 24, 2.8, 8, false));
       const wPos = wGeo.attributes.position;
       for (let i = 0; i < wPos.count; i++) {
-        const ringIdx = Math.floor(i / 8);
-        const t = clamp(ringIdx / 22, 0, 1);
+        const ringIdx = Math.floor(i / 9);
+        const t = clamp(ringIdx / 24, 0, 1);
         const center = whiskerCurve.getPoint(t);
         const scale = Math.pow(1 - t, 0.65) * 0.88 + 0.12;
         wPos.setXYZ(
@@ -1214,29 +1349,44 @@ export class KunEntity {
         new THREE.Vector3(side * 96, -44, -330),
         new THREE.Vector3(side * 116, -34, -242),
       ]);
-      const w2Geo = this.trackGeo(new THREE.TubeGeometry(whisker2Curve, 16, 1.9, 6, false));
+      const w2Geo = this.trackGeo(new THREE.TubeGeometry(whisker2Curve, 16, 1.9, 7, false));
       const w2Mesh = new THREE.Mesh(w2Geo, whiskerMat);
       w2Mesh.frustumCulled = false;
       this.root.add(w2Mesh);
 
-      // Recessed Glowing Ancient Amber-Gold Eye (14m diameter!) + Obsidian Pupil + Armored Brow Lid
-      const eyeOuter = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(7.2, 16, 12)), this.eyeGlowMat);
-      eyeOuter.position.set(side * 71.5, 16.5, -356);
-      eyeOuter.scale.set(0.45, 0.72, 1.15);
+      // Multi-layered Glowing Ancient Amber-Gold Eye (23m diameter at 1.6x!) + Armored Orbital Collar + Cornea Dome
+      const orbitalRing = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(8.6, 1.9, 10, 20)), boneMat);
+      orbitalRing.position.set(side * 71.2, 16.5, -356);
+      orbitalRing.rotation.y = side * (Math.PI * 0.5);
+      orbitalRing.scale.set(1.16, 0.74, 0.58);
+      orbitalRing.frustumCulled = false;
+      this.root.add(orbitalRing);
+
+      const eyeOuter = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(7.2, 20, 14)), this.eyeGlowMat);
+      eyeOuter.position.set(side * 71.8, 16.5, -356);
+      eyeOuter.scale.set(0.42, 0.70, 1.12);
       eyeOuter.frustumCulled = false;
       this.root.add(eyeOuter);
 
-      const eyePupil = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(4.4, 12, 10)), pupilMat);
-      eyePupil.position.set(side * 73.4, 16.5, -356);
-      eyePupil.scale.set(0.32, 0.75, 0.65);
+      const eyePupil = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(4.1, 14, 12)), pupilMat);
+      eyePupil.position.set(side * 73.6, 16.5, -356);
+      eyePupil.scale.set(0.28, 0.74, 0.58);
       eyePupil.frustumCulled = false;
       this.root.add(eyePupil);
+
+      corneaMat.color.setHex(0xffe0a0);
+      corneaMat.opacity = 0.14;
+      const eyeCornea = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(7.5, 18, 14)), corneaMat);
+      eyeCornea.position.set(side * 72.1, 16.5, -356);
+      eyeCornea.scale.set(0.45, 0.72, 1.15);
+      eyeCornea.frustumCulled = false;
+      this.root.add(eyeCornea);
     }
 
     // Part F: Subtle Volumetric Wingtip Vortex & Ventral Cloud-Wake Mist Plumes (never covering dorsal silhouette!)
     const shroudGeo = this.trackGeo(new THREE.PlaneGeometry(1, 1));
     const shroudPlacements: { pos: [number, number, number]; scale: [number, number]; rot: [number, number, number] }[] = [
-      // Wingtip vortex mist plumes streaming cleanly behind the 390m wingtips
+      // Wingtip vortex mist plumes streaming cleanly behind the colossal wingtips
       { pos: [-372, 58, 165], scale: [140, 260], rot: [-Math.PI / 2 + 0.14, 0, 0.22] },
       { pos: [372, 58, 165], scale: [140, 260], rot: [-Math.PI / 2 + 0.14, 0, -0.22] },
       // Lower ventral belly cloud-wake wisps
@@ -1253,9 +1403,8 @@ export class KunEntity {
       this.root.add(m);
     }
 
-    // Part G: Scale-Cue Circling High-Altitude Sky-Birds (36 tiny 4-6m silhouettes orbiting the 1,050m Kun!)
+    // Part G: Scale-Cue Circling High-Altitude Sky-Birds (60 tiny silhouettes orbiting the 1,680m Kun for overwhelming scale!)
     const birdGeo = this.trackGeo(new THREE.BufferGeometry());
-    // Sleek swept-wing gull/swallow silhouette (~5m wingspan)
     const birdVerts = new Float32Array([
       0, 0, -2.0,   -3.2, 0.5, 0.8,   0, 0.2, 0.5,
       0, 0, -2.0,    0, 0.2, 0.5,     3.2, 0.5, 0.8,
@@ -1273,19 +1422,19 @@ export class KunEntity {
     );
     enhanceKunMaterial(birdMat, this.uniforms);
 
-    const birdCount = 36;
+    const birdCount = 60;
     this.birdFlock = new THREE.InstancedMesh(birdGeo, birdMat, birdCount);
     this.birdFlock.frustumCulled = false;
     for (let i = 0; i < birdCount; i++) {
       const cluster = i % 3; // 0 = brow/head, 1 = port wingtip, 2 = starboard wingtip
       this.birdParams.push({
-        angle: (i / birdCount) * Math.PI * 2 * 3,
-        speed: 0.22 + (i % 5) * 0.055,
-        radiusX: cluster === 0 ? 115 + (i % 7) * 18 : 85 + (i % 6) * 20,
-        radiusZ: cluster === 0 ? 140 + (i % 5) * 24 : 110 + (i % 5) * 22,
-        yOff: cluster === 0 ? 75 + (i % 6) * 14 : 58 + (i % 5) * 18,
+        angle: (i / birdCount) * Math.PI * 2 * 4,
+        speed: 0.19 + (i % 5) * 0.05,
+        radiusX: cluster === 0 ? 118 + (i % 7) * 18 : 88 + (i % 6) * 20,
+        radiusZ: cluster === 0 ? 145 + (i % 5) * 24 : 112 + (i % 5) * 22,
+        yOff: cluster === 0 ? 78 + (i % 6) * 14 : 58 + (i % 5) * 18,
         zCenter: cluster === 0 ? -310 : -20,
-        scale: 0.85 + (i % 4) * 0.28,
+        scale: 0.58 + (i % 4) * 0.18, // Kept realistically small relative to the 1.6x upscaled Kun!
       });
     }
     this.root.add(this.birdFlock);
@@ -1329,6 +1478,7 @@ export class KunEntity {
     chasing = false,
     localTerrainM = 0,
     cloudBaseM = 1350,
+    terrainHeightAt?: (x: number, z: number) => number,
   ): KunRenderResult {
     const empty: KunRenderResult = {
       active: false,
@@ -1357,6 +1507,7 @@ export class KunEntity {
       paused,
       chasing,
       localTerrainM,
+      terrainHeightAt,
     );
 
     if (!this.encounter.active || this.encounter.visibilityAlpha <= 0.01) {
@@ -1392,15 +1543,15 @@ export class KunEntity {
     _kBasisY.crossVectors(_kBasisZ, _kBasisX).normalize();
     _kMat4.makeBasis(_kBasisX, _kBasisY, _kBasisZ);
     this.root.quaternion.setFromRotationMatrix(_kMat4);
-    this.root.scale.setScalar(1.0);
+    this.root.scale.setScalar(KUN_RENDER_SCALE);
 
     // Sync GPU swimming wave, wing-beat, and kilometer-scale atmospheric aerial haze
     this.uniforms.uSwimPhase.value = this.encounter.swimPhase;
     this.uniforms.uElapsed.value = this.elapsed;
     this.uniforms.uVisibility.value = this.encounter.visibilityAlpha;
-    // Cloud deck mist gently rises higher around the Kun when swimming near the local cloud deck
+    // Cloud deck mist gently rises higher around the Kun when swimming near the local cloud deck (divided by KUN_RENDER_SCALE into local coords)
     const cloudTopApprox = cloudBaseM + 2100;
-    this.uniforms.uCloudDeckRelY.value = clamp(cloudTopApprox - this.encounter.wy, -120, 75);
+    this.uniforms.uCloudDeckRelY.value = clamp((cloudTopApprox - this.encounter.wy) / KUN_RENDER_SCALE, -140, 85);
 
     const sunView = worldVecToThreeView(cel.lightDir, basis);
     this.uniforms.uSunDirView.value.set(sunView[0], sunView[1], sunView[2]).normalize();
@@ -1412,7 +1563,7 @@ export class KunEntity {
     if (cel.night > 0.5) {
       this.uniforms.uAerialColor.value.setRGB(0.04, 0.07, 0.15);
       this.uniforms.uCloudVeilColor.value.setRGB(0.10, 0.16, 0.28);
-      this.uniforms.uAerialDensity.value = 0.00011;
+      this.uniforms.uAerialDensity.value = 0.000032;
       this.hideMat.emissiveIntensity = 1.65 + 0.35 * Math.sin(this.elapsed * 1.1);
       this.veilMat.color.setRGB(0.56, 0.88, 1.0);
       this.veilMat.opacity = 0.52;
@@ -1420,7 +1571,7 @@ export class KunEntity {
       this.shroudMat.opacity = 0.22;
       this.eyeGlowMat.color.setRGB(1.0, 0.86, 0.45);
     } else {
-      // Properly calibrated linear-HDR Rayleigh aerial perspective (rich blue-slate horizon, warm golden dusk)
+      // Properly calibrated linear-HDR Rayleigh aerial perspective for 5-25 km viewing of an 8.4 km titan!
       this.uniforms.uAerialColor.value.setRGB(
         (0.24 + sunsetWarmth * 0.26) * (0.78 + 0.22 * overcastAtten),
         (0.34 + sunsetWarmth * 0.04) * (0.8 + 0.2 * overcastAtten),
@@ -1431,8 +1582,8 @@ export class KunEntity {
         (0.60 + sunsetWarmth * 0.04) * (0.78 + 0.22 * overcastAtten),
         (0.64 - sunsetWarmth * 0.12) * (0.8 + 0.2 * overcastAtten),
       );
-      // Razor-sharp megalophobia silhouette up close (0.7-1.6km), majestic hazy depth along its 1km tail & far horizon!
-      this.uniforms.uAerialDensity.value = 0.000095 + belowDeck * 0.000085;
+      // Crisp cobalt-indigo scales & golden eye at 3-12 km, soft atmospheric depth across its 8.4 km tail!
+      this.uniforms.uAerialDensity.value = 0.000024 + belowDeck * 0.000026;
       this.hideMat.emissiveIntensity =
         (0.68 + sunsetWarmth * 0.52 + belowDeck * 0.38) * (0.9 + 0.1 * Math.sin(this.elapsed * 1.2));
       this.veilMat.color.setRGB(
@@ -1446,7 +1597,7 @@ export class KunEntity {
       this.eyeGlowMat.color.setRGB(1.0, 0.80, 0.36);
     }
 
-    // Animate scale-cue circling sky-swallows around brow & wingtips
+    // Animate scale-cue circling sky-swallows around brow & wingtips (kept proportionally delicate at 5× Kun scale!)
     for (let i = 0; i < this.birdParams.length; i++) {
       const bp = this.birdParams[i];
       const cluster = i % 3;
@@ -1457,7 +1608,7 @@ export class KunEntity {
       const by = bp.yOff + Math.sin(a * 2.0 + i) * 14;
       _birdDummy.position.set(bx, by, bz);
       _birdDummy.rotation.set(0, -a, Math.sin(a * 3.0) * 0.28);
-      _birdDummy.scale.setScalar(bp.scale);
+      _birdDummy.scale.setScalar(bp.scale * 0.42);
       _birdDummy.updateMatrix();
       this.birdFlock.setMatrixAt(i, _birdDummy.matrix);
     }

@@ -6,6 +6,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Relative base ensures built assets resolve cleanly on GitHub Pages project subpaths (/<repo>/) and custom domains
+    base: process.env.VITE_BASE_PATH ?? './',
     plugins: [
       react(),
       tailwindcss(),
@@ -24,6 +26,26 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+        },
+      },
+      // Emits .nojekyll and SPA 404.html fallback into dist/ for seamless GitHub Pages hosting
+      {
+        name: 'github-pages-static-files',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          if (!fs.existsSync(distDir)) {
+            return;
+          }
+          fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
+          const indexHtml = path.join(distDir, 'index.html');
+          const fallbackHtml = path.join(distDir, '404.html');
+          if (fs.existsSync(indexHtml)) {
+            fs.copyFileSync(indexHtml, fallbackHtml);
           }
         },
       },

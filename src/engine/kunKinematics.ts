@@ -8,15 +8,15 @@ import {
 import type { FlightState } from './types';
 
 /**
- * True 1:1 colossal physical dimensions of the Ancient Sky Kun (沧溟巨鲲)
- * relative to a human observer and 63m widebody airliners:
- *  - Length:   1,050 meters (~1.05 km, 17× longer than a Boeing 787)
- *  - Wingspan:   780 meters ("翼若垂天之云")
- *  - Width:      162 meters (vaulted leviathan cranium & chest)
+ * True 1:1 colossal physical dimensions of the Ancient Sky Kun (沧溟巨鲲) — 5× titan scale:
+ *  - Length:   8,400 meters (~8.4 km, spanning an entire mountain range)
+ *  - Wingspan: 6,300 meters ("翼若垂天之云")
+ *  - Height:   1,080 meters (vaulted leviathan cranium & dorsal crest)
  */
-export const KUN_LENGTH_M = 1050;
-export const KUN_WINGSPAN_M = 780;
-export const KUN_HEIGHT_M = 136;
+export const KUN_RENDER_SCALE = 8.0;
+export const KUN_LENGTH_M = 8400;
+export const KUN_WINGSPAN_M = 6300;
+export const KUN_HEIGHT_M = 1080;
 
 export interface KunEncounterState {
   active: boolean;
@@ -123,43 +123,43 @@ export function spawnKunEncounter(
   const relDeg = 52 + rng() * 26;
   const airwayYaw = playerHeadingYaw + side * relDeg * (Math.PI / 180);
 
-  // Colossal weight = unhurried titanic speed (~54-72 m/s, ~17s per body length!)
-  const horizSpeed = 54 + rng() * 18;
+  // Colossal 8.4 km weight = unhurried titanic glide (~96-128 m/s)
+  const horizSpeed = 96 + rng() * 32;
   const vx = Math.sin(airwayYaw) * horizSpeed;
   const vz = Math.cos(airwayYaw) * horizSpeed;
 
-  // Monumental framing distance:
-  // A 1,050m-long, 780m-wingspan Kun at 1,050m-1,380m towers heroically across the sky & cloud sea!
+  // Monumental framing distance for an 8,400m-long, 6,300m-wingspan leviathan:
+  // At 5.4-7.2 km away, the colossal Sky Kun fills the entire cloud horizon without clipping the player!
   const forwardDistM = immediateSighting
-    ? 1080 + rng() * 220
-    : 1450 + rng() * 360;
+    ? 5400 + rng() * 950
+    : 7200 + rng() * 1900;
 
-  // Offset gently toward the entry side so its colossal head & wing-fins sweep dead-center across the sky
+  // Offset gently toward the entry side so its colossal head & 6.3 km wing-fins sweep heroically across the sky
   const latOffsetM = immediateSighting
-    ? -side * (95 + rng() * 110)
-    : -side * (460 + rng() * 240);
-
-  // Mythical Ancient Sky Kun roams ALL altitudes (650m low valley cloud seas up to 20,000m stratosphere & 8,848m Everest!)
-  const minKunAlt = Math.max(650, localTerrainM + 260);
-  const baseAlt = clamp(flight.alt + 115 + (rng() - 0.3) * 140, minKunAlt, 19800);
-  // Start near the rising upward stroke of a cloud-sea breach!
-  const breachPhase = immediateSighting ? 0.15 : -0.55 + rng() * 0.55;
-  const breachAmp = 140 + rng() * 50;
-  const wy = clamp(baseAlt + Math.sin(breachPhase) * breachAmp, minKunAlt, 20200);
-  const breachFreq = 0.132;
-  const vy = Math.cos(breachPhase) * breachAmp * breachFreq;
-  const pitch = clamp(Math.atan2(vy, horizSpeed), -0.26, 0.26);
+    ? -side * (520 + rng() * 480)
+    : -side * (2100 + rng() * 1150);
 
   // Place directly in the forward cloud corridor along its independent course
   const wx = flight.x + hfx * forwardDistM + urx * latOffsetM;
   const wz = flight.z + hfz * forwardDistM + urz * latOffsetM;
 
-  // Very gentle colossal sky-arc curvature (massive ~14-24km radius turn)
-  const turnRate = side * (0.0028 + rng() * 0.0026);
+  // Mythical Ancient Sky Kun roams ALL altitudes (clears 5× 1,080m body height safely above mountains up to 20,200m!)
+  const minKunAlt = Math.max(1250, localTerrainM + 950);
+  const baseAlt = clamp(flight.alt + 480 + (rng() - 0.3) * 420, minKunAlt, 20000);
+  // Start near the rising upward stroke of a cloud-sea breach!
+  const breachPhase = immediateSighting ? 0.15 : -0.55 + rng() * 0.55;
+  const breachAmp = 320 + rng() * 110;
+  const wy = clamp(baseAlt + Math.sin(breachPhase) * breachAmp, minKunAlt, 20400);
+  const breachFreq = 0.095;
+  const vy = Math.cos(breachPhase) * breachAmp * breachFreq;
+  const pitch = clamp(Math.atan2(vy, horizSpeed), -0.24, 0.24);
+
+  // Very gentle colossal sky-arc curvature (massive ~28-45km radius turn)
+  const turnRate = side * (0.0022 + rng() * 0.0020);
   const bank = clamp(-turnRate * 18.0, -0.14, 0.14);
 
-  const cpaTime = immediateSighting ? 9.0 : 18.0;
-  const duration = 76.0 + rng() * 24.0;
+  const cpaTime = immediateSighting ? 18.0 : 32.0;
+  const duration = 120.0 + rng() * 35.0;
 
   return {
     active: true,
@@ -200,6 +200,7 @@ export function stepKunEncounter(
   paused = false,
   chasing = false,
   localTerrainM = 0,
+  terrainHeightAt?: (x: number, z: number) => number,
 ): KunEncounterState {
   if (paused) {
     return state;
@@ -236,20 +237,41 @@ export function stepKunEncounter(
     vz = nvz;
   }
 
-  const horizSpeed = Math.hypot(vx, vz) || 60;
-  const breachFreq = 0.132; // ~47.6s full breach-and-dive wave
+  const horizSpeed = Math.hypot(vx, vz) || 105;
+  const breachFreq = 0.095; // ~66s full titanic breach-and-dive wave
   const nextBreachPhase = state.breachPhase + safeDt * breachFreq;
   const wx = state.wx + vx * safeDt;
   const wz = state.wz + vz * safeDt;
-  const minKunAlt = Math.max(550, localTerrainM + 220);
-  const wy = clamp(state.baseAlt + Math.sin(nextBreachPhase) * state.breachAmp, minKunAlt, 20500);
+
+  // Sample exact terrain beneath the Kun's massive 8,400m body (center + snout + tail + 6,300m wing flanks) so it NEVER clips mountains!
+  let groundUnderKun = localTerrainM;
+  if (terrainHeightAt) {
+    const fx = vx / horizSpeed;
+    const fz = vz / horizSpeed;
+    const rx = -fz;
+    const rz = fx;
+    groundUnderKun = Math.max(
+      terrainHeightAt(wx, wz),
+      terrainHeightAt(wx + fx * 2900, wz + fz * 2900),
+      terrainHeightAt(wx - fx * 2900, wz - fz * 2900),
+      terrainHeightAt(wx + rx * 2200, wz + rz * 2200),
+      terrainHeightAt(wx - rx * 2200, wz - rz * 2200),
+    );
+  }
+  const minKunAlt = Math.max(1150, groundUnderKun + 920);
+  const targetWy = clamp(state.baseAlt + Math.sin(nextBreachPhase) * state.breachAmp, minKunAlt, 20600);
+  // Smoothly lift above towering peaks so the 8.4 km Kun arcs gracefully over Everest without abrupt popping
+  const wy =
+    targetWy > state.wy + 18
+      ? Math.max(minKunAlt, state.wy + (targetWy - state.wy) * Math.min(1, safeDt * 2.0))
+      : targetWy;
   const vy = Math.cos(nextBreachPhase) * state.breachAmp * breachFreq;
 
   const yaw = Math.atan2(vx, vz);
-  const pitch = clamp(Math.atan2(vy, horizSpeed), -0.28, 0.28);
+  const pitch = clamp(Math.atan2(vy, horizSpeed), -0.26, 0.26);
 
-  // Slow, hypnotic colossal wing-beat & spine undulation (~0.66 rad/s -> ~9.5s per full stroke!)
-  const nextSwimPhase = state.swimPhase + safeDt * 0.66;
+  // Weighty, hypnotic colossal wing-beat & spine undulation (~0.42 rad/s -> ~15s per monumental stroke!)
+  const nextSwimPhase = state.swimPhase + safeDt * 0.42;
 
   // Slight organic body roll synchronized with wing-stroke & grand arc
   const bank = clamp(
@@ -259,13 +281,13 @@ export function stepKunEncounter(
   );
 
   const distM = Math.hypot(wx - flight.x, wy - flight.alt, wz - flight.z);
-  const pastCpa = nextAge > state.cpaTime + 6.0;
+  const pastCpa = nextAge > state.cpaTime + 10.0;
 
-  // Never despawn while the player is approaching/escorting or admiring within 4.5 km
+  // Never despawn while the player is approaching/escorting or admiring the 8.4 km titan within 26 km
   const shouldDespawn =
     !chasing &&
     pastCpa &&
-    (distM > 7800 || (nextAge >= state.duration && distM > 4500));
+    (distM > 48000 || (nextAge >= state.duration && distM > 26000));
 
   if (shouldDespawn) {
     return {
@@ -276,13 +298,13 @@ export function stepKunEncounter(
     };
   }
 
-  // Slow cinematic cloud-mist fade in / horizon fade out
+  // Slow cinematic cloud-mist fade in / horizon fade out calibrated for 8.4 km viewing ranges
   const fadeIn = clamp(nextAge / 2.4, 0.08, 1);
   const fadeOutTime =
-    chasing || distM < 4500 ? 1 : clamp((state.duration - nextAge) / 4.5, 0, 1);
+    chasing || distM < 26000 ? 1 : clamp((state.duration - nextAge) / 5.5, 0, 1);
   const distFade = chasing
-    ? 1 - smoothstep(6400, 9600, distM)
-    : 1 - smoothstep(4800, 7800, distM);
+    ? 1 - smoothstep(38000, 62000, distM)
+    : 1 - smoothstep(32000, 48000, distM);
   const visibilityAlpha = clamp(Math.min(fadeIn, fadeOutTime) * distFade, 0, 1);
 
   return {
@@ -343,13 +365,13 @@ export function computeKunViewTransform(
   const viewUp = worldVecToThreeView(kup, basis);
 
   const depth = -viewPos[2];
-  // 680m bounding sphere covers 1,050m length + 780m wingspan + trailing silk ribbons
-  const boundPad = 680;
+  // 5,600m bounding sphere covers 8,400m length + 6,300m wingspan + trailing silk ribbons
+  const boundPad = 5600;
   const inView =
     state.active &&
     state.visibilityAlpha > 0.02 &&
     depth > -boundPad &&
-    depth < 10500 &&
+    depth < 62000 &&
     Math.abs(viewPos[0]) < Math.max(depth, 0) * tan[0] + boundPad &&
     Math.abs(viewPos[1]) < Math.max(depth, 0) * tan[1] + boundPad;
 
@@ -387,13 +409,14 @@ export function computeKunEscortAutopilot(
   const relZ = flight.z - state.wz;
   const side: 1 | -1 = relX * rx + relZ * rz >= 0 ? 1 : -1;
 
-  // Dramatic 3/4 megalophobia vantage: 210m ahead of center (near colossal eye & brow), 520m lateral, +85m above
-  const slotFwd = 210;
-  const slotLat = 520;
-  const slotUp = 85;
+  // Dramatic 3/4 megalophobia vantage for the 8.4 km × 6.3 km titan:
+  // 1,900m ahead of center (near colossal eye & brow), 3,700m lateral (safely outside 3.15 km half-wing!), +820m above
+  const slotFwd = 1900;
+  const slotLat = 3700;
+  const slotUp = 820;
 
   const slotX = state.wx + fx * slotFwd + rx * (side * slotLat);
-  const slotY = clamp(state.wy + fy * slotFwd + slotUp, 500, 20500);
+  const slotY = clamp(state.wy + fy * slotFwd + slotUp, 900, 20600);
   const slotZ = state.wz + fz * slotFwd + rz * (side * slotLat);
 
   const toSlotX = slotX - flight.x;
@@ -402,7 +425,7 @@ export function computeKunEscortAutopilot(
   const slotDistM = Math.hypot(toSlotX, toSlotY, toSlotZ);
   const kunDistM = Math.hypot(state.wx - flight.x, state.wy - flight.alt, state.wz - flight.z);
 
-  const caughtUp = slotDistM < 220 && kunDistM < 1150;
+  const caughtUp = slotDistM < 850 && kunDistM < 5600;
 
   const leadTime = clamp(slotDistM / 550, 0.1, 1.4);
   const aimX = toSlotX + state.vx * leadTime;
@@ -412,9 +435,9 @@ export function computeKunEscortAutopilot(
   let desiredYaw = Math.atan2(aimX, aimZ);
   let desiredPitch = clamp(Math.atan2(aimY, Math.hypot(aimX, aimZ) || 1), -0.55, 0.55);
 
-  // Once near the vantage slot, gently angle camera inward toward the colossal Kun's massive flank & head!
-  if (slotDistM < 260) {
-    const tForm = 1 - clamp(slotDistM / 260, 0, 1);
+  // Once near the vantage slot, gently angle camera inward toward the colossal 8.4 km Kun's massive flank & head!
+  if (slotDistM < 1100) {
+    const tForm = 1 - clamp(slotDistM / 1100, 0, 1);
     const toKunX = state.wx - flight.x;
     const toKunY = state.wy - flight.alt;
     const toKunZ = state.wz - flight.z;
@@ -439,13 +462,13 @@ export function computeKunEscortAutopilot(
   const closingDot =
     (toSlotX * Math.sin(flight.yaw) + toSlotZ * Math.cos(flight.yaw)) / Math.max(slotDistM, 1);
   let targetSpeed: number;
-  if (slotDistM > 240) {
+  if (slotDistM > 820) {
     const turnBrake = closingDot > 0.2 ? 1.0 : 0.45;
-    const surge = clamp(slotDistM * 0.55, 60, 400) * turnBrake;
-    targetSpeed = clamp(speed + surge, 75, 460);
+    const surge = clamp(slotDistM * 0.42, 80, 380) * turnBrake;
+    targetSpeed = clamp(speed + surge, 95, 460);
   } else {
     const alongErr = toSlotX * fx + toSlotY * fy + toSlotZ * fz;
-    targetSpeed = clamp(speed + clamp(alongErr * 0.55, -35, 55), 42, 220);
+    targetSpeed = clamp(speed + clamp(alongErr * 0.35, -45, 75), 62, 260);
   }
 
   return {

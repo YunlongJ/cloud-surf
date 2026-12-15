@@ -218,4 +218,11 @@ export interface TelemetrySnapshot {
   landmarkScreenX: number;
   landmarkScreenY: number;
   landmarkEdgeAngleDeg: number;
+  /** High-altitude Snow-Mountain White Serpent telemetry */
+  serpentActive: boolean;
+  serpentName: string;
+  serpentDistanceM: number;
+  serpentVisible: boolean;
+  /** Most recent solid-body collision contact (anti-clipping feedback) */
+  lastCollider: 'none' | 'terrain' | 'water' | 'serpent' | 'kun' | 'aircraft';
 }

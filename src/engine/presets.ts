@@ -660,13 +660,14 @@ export function computeViewportTan(
 ): [number, number] {
   const safeW = Math.max(1, width);
   const safeH = Math.max(1, height);
-  const halfFovDeg = clamp(32 + fovBoostDeg * 0.5, 26, 44);
+  // Natural ~45 deg vertical FOV (~67-73 deg horizontal on desktop, ~40mm cinematic lens)
+  // instead of an overly wide panoramic action-cam lens, making peaks, clouds & creatures feel closer and grander
+  const halfFovDeg = clamp(22.5 + fovBoostDeg * 0.36, 18.5, 29.5);
   const baseTan = Math.tan(halfFovDeg * DEG);
   if (safeW < safeH) {
-    // Portrait: widen horizontal FOV slightly so cloudscapes feel expansive
-    const tanX = baseTan * 0.96;
+    const tanX = baseTan * 0.90;
     const tanY = tanX * (safeH / safeW);
-    return [tanX, Math.min(tanY, 1.52)];
+    return [tanX, Math.min(tanY, 1.18)];
   }
   return [baseTan * (safeW / safeH), baseTan];
 }

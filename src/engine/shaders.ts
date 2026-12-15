@@ -1506,19 +1506,20 @@ vec4 sampleTriplanarDisp(vec3 wp, vec3 n, float scale, mat2 rot, vec2 offset) {
   return texture(uDisp, uvY) * w.y + texture(uDisp, uvX) * w.x + texture(uDisp, uvZ) * w.z;
 }
 
-// 10-tap directional alpine ridge self-shadowing (fused from clouds.gonchar.ai terrainLight)
+// 12-tap directional alpine ridge self-shadowing (reaches ~14km, active all the way down to sunset horizon)
 float terrainLight(vec2 xz, float h, float dist) {
-  if (uSun.y <= 0.025 || dist > 52000.0) return 1.0;
+  if (uSun.y <= 0.002) return 0.0;
+  if (dist > 52000.0) return 1.0;
   vec2 dir = normalize(uSun.xz + vec2(1e-5, 0.0));
-  float slope = max(uSun.y, 0.04) / max(length(uSun.xz), 0.14);
+  float slope = max(uSun.y, 0.005) / max(length(uSun.xz), 0.08);
   float sh = 1.0;
-  float stepD = 95.0;
-  for (int i = 0; i < 10; i++) {
+  float stepD = 90.0;
+  for (int i = 0; i < 12; i++) {
     float hs = sampleHF(xz + dir * stepD);
     float occ = (hs - (h + stepD * slope)) / max(stepD, 1.0);
-    sh = min(sh, 1.0 - smoothstep(-0.012, 0.135, occ));
-    if (sh < 0.03) break;
-    stepD *= 1.62;
+    sh = min(sh, 1.0 - smoothstep(-0.010, 0.115, occ));
+    if (sh < 0.02) break;
+    stepD *= 1.58;
   }
   return mix(sh, 1.0, smoothstep(34000.0, 52000.0, dist));
 }
@@ -1718,7 +1719,7 @@ void main() {
   alb = mix(alb, snowCol, finalSnow);
 
   // ---- Physically Grounded Alpine Lighting, Crevice AO & Silky Snow/Ice Sheen (ZERO fireflies!) ----
-  float tSh = mix(0.18, 1.0, terrainLight(vWorld.xz, h, dist));
+  float tSh = mix(0.04, 1.0, terrainLight(vWorld.xz, h, dist));
   float nl = max(dot(gn, uSun), 0.0);
   float creviceAo = mix(mix(0.68, 1.0, crackAO), 1.0, finalSnow * 0.65);
   float valleyAo = clamp(0.52 + 0.38 * smoothstep(0.0, 1350.0, max(hAboveWater, 0.0)) + 0.24 * gn.y, 0.45, 1.0) * creviceAo;
@@ -1905,7 +1906,7 @@ void marchFrontCloud(vec3 rd, float a, float mu, float sxz, float tMax, vec3 amb
   }
 }
 
-float sampleWaterDepth(vec2 xz) {
+float sampleTerrainH(vec2 xz) {
   vec2 p = (xz / uTerrainSpan + 0.5) * uHeightRes - 0.5;
   vec2 i = floor(p);
   vec2 f = p - i;
@@ -1914,8 +1915,32 @@ float sampleWaterDepth(vec2 xz) {
   float b = textureLod(uHeights, (i + vec2(1.5, 0.5)) * inv, 0.0).r;
   float c = textureLod(uHeights, (i + vec2(0.5, 1.5)) * inv, 0.0).r;
   float d = textureLod(uHeights, (i + vec2(1.5, 1.5)) * inv, 0.0).r;
-  float h = mix(mix(a, b, f.x), mix(c, d, f.x), f.y) * uPeakScale;
-  return max(uWaterLevel - h, 0.0);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y) * uPeakScale;
+}
+
+float sampleWaterDepth(vec2 xz) {
+  return max(uWaterLevel - sampleTerrainH(xz), 0.0);
+}
+
+// Ray-heightfield sun visibility check (accounts for spherical Earth curvature)
+// Blocks off-screen solar glare and lake sun-glitter whenever a mountain massif stands in front of the sun.
+float marchTerrainSunVis(vec2 originXZ, float originAlt, vec3 sunDir, float maxDist) {
+  if (uTerrainEnabled < 0.5) return 1.0;
+  if (sunDir.y <= -0.02) return 0.0;
+  float a = RGM + originAlt;
+  float stepD = 140.0;
+  float vis = 1.0;
+  for (int i = 0; i < 12; i++) {
+    if (stepD > maxDist) break;
+    float rayAlt = rayAltAt(a, sunDir.y, stepD);
+    if (rayAlt > uPeakScale * 1.05 && sunDir.y > 0.0) break;
+    float hs = sampleTerrainH(originXZ + sunDir.xz * stepD);
+    float occ = (hs - rayAlt) / max(stepD, 1.0);
+    vis = min(vis, 1.0 - smoothstep(-0.004, 0.012, occ));
+    if (vis < 0.01) return 0.0;
+    stepD *= 1.62;
+  }
+  return vis;
 }
 
 vec3 stars(vec3 rd) {
@@ -2112,7 +2137,9 @@ void main() {
       vec3 waterAlb = mix(deepWater, shallowWater, shallow);
       vec3 waterBody = waterAlb / PI * (sunE * max(cz, 0.0) * sh + amb * mix(0.60, 1.0, shR)) * 1.45;
 
-      // GGX solar specular sun-path glitter reacting live to uWaterWave
+      // GGX solar specular sun-path glitter reacting live to uWaterWave (occluded by surrounding mountains!)
+      float waterTerSh = uTerrainEnabled > 0.5 ? marchTerrainSunVis(wxz, uWaterLevel, uSun, 26000.0) : 1.0;
+      float sunVisWater = sh * waterTerSh;
       vec3 hv = normalize(uSun - rd);
       float nh = max(dot(wn, hv), 0.0);
       float rough = mix(0.036, 0.23, uWaterWave);
@@ -2120,10 +2147,10 @@ void main() {
       float denom = nh * nh * (r2 - 1.0) + 1.0;
       float D = r2 / max(PI * denom * denom, 1e-4);
       float specGain = mix(0.26, 0.14, uWaterWave) * (0.35 + 0.65 * uWaterReflect);
-      vec3 sunGlint = sunE * D * specGain * sh / max(4.0 * max(cz, 0.05) * max(-rd.y, 0.05), 1e-3) * max(cz, 0.0);
+      vec3 sunGlint = sunE * D * specGain * sunVisWater / max(4.0 * max(cz, 0.05) * max(-rd.y, 0.05), 1e-3) * max(cz, 0.0);
 
       surfCol = mix(waterBody, reflCol * mix(0.50, 1.0, sh), sat(fresnel)) + sunGlint;
-      surfCol = mix(surfCol, (sunE * max(cz, 0.0) * sh + amb) * 0.26, sat(shoreFoam * 0.75 * distCalm));
+      surfCol = mix(surfCol, (sunE * max(cz, 0.0) * sunVisWater + amb) * 0.26, sat(shoreFoam * 0.75 * distCalm));
     }
 
     float rimFade = drawTerrain ? (1.0 - smoothstep(26000.0, 48000.0, t)) : 1.0;
@@ -2287,15 +2314,58 @@ void main() {
   // Add visible 3D forked lightning bolts + sky glare during flash
   col += renderLightningBolts(vUv, c.a, cloudDepthM);
 
-  // Solar forward glare whenever the sun is unoccluded by clouds
+  // Solar forward glare strictly occluded by mountain peaks, clouds & 3D entities (zero sunlight piercing through peaks!)
   float csG = dot(rd, uSunDir);
   float angG = acos(clamp(csG, -1.0, 1.0));
   vec3 sp = vec3(dot(uSunDir, uRight), dot(uSunDir, uUp), dot(uSunDir, uFwd));
-  vec2 suv = sp.xy / max(sp.z, 1e-3) / uTan * 0.5 + 0.5;
-  float vis = (sp.z > 0.0 && all(greaterThan(suv, vec2(0.0))) && all(lessThan(suv, vec2(1.0)))) ? texture(uCloud, suv).a : 1.0;
-  vec3 trS = transLUT(uTrans, altKm, uSunDir.y);
-  float glareClear = 1.0 - uWeatherAtmo.x * uBelowDeck * 0.55;
-  col += uSunI * trS * vis * glareClear * (0.9 * exp(-angG / 0.006) + 0.1 * exp(-angG / 0.03) + 0.018 * exp(-angG / 0.14));
+  float sunVis = 0.0;
+  if (uSunDir.y > -0.025 && sp.z > -0.25) {
+    vec2 suv = sp.xy / max(sp.z, 1e-3) / uTan * 0.5 + 0.5;
+    bool onScreen = (sp.z > 0.0 && all(greaterThan(suv, vec2(0.002))) && all(lessThan(suv, vec2(0.998))));
+    if (onScreen) {
+      // 9-tap solar disk probe (angular radius 0.0055 rad) against mountain silhouettes, clouds & 3D entities
+      vec2 rDisk = vec2(0.0055) / max(uTan, vec2(0.05)) * 0.5;
+      float wSum = 0.0;
+      float vSum = 0.0;
+      for (int k = 0; k < 9; k++) {
+        vec2 off = vec2(0.0);
+        float w = 0.28;
+        if (k > 0) {
+          float aK = float(k - 1) * 0.78539816;
+          off = vec2(cos(aK), sin(aK)) * rDisk;
+          w = 0.09;
+        }
+        vec2 tapUv = clamp(suv + off, vec2(0.001), vec2(0.999));
+        float tapVis = texture(uCloud, tapUv).a;
+        if (uTerrainEnabled > 0.5) {
+          float tapTerA = texture(uTerrain, tapUv).a;
+          if (tapTerA > 0.001) {
+            float tapTerDist = tapTerA * 180000.0;
+            float tapTerOcc = 1.0 - smoothstep(26000.0, 48000.0, tapTerDist);
+            tapVis *= (1.0 - tapTerOcc);
+          }
+        }
+        if (uOverlayActive > 0.5) {
+          float tapOvA = texture(uOverlay, vec2(tapUv.x, 1.0 - tapUv.y)).a;
+          tapVis *= (1.0 - smoothstep(0.18, 0.72, tapOvA));
+        }
+        vSum += tapVis * w;
+        wSum += w;
+      }
+      sunVis = vSum / max(wSum, 1e-4);
+    } else {
+      // Off-screen sun: ray-march heightfield toward uSunDir so hidden behind-mountain sun never bleeds wide glare
+      sunVis = marchTerrainSunVis(uGroundXZ, uAlt, uSunDir, 46000.0);
+    }
+  }
+  if (sunVis > 0.002) {
+    vec3 trS = transLUT(uTrans, altKm, uSunDir.y);
+    float glareClear = 1.0 - uWeatherAtmo.x * uBelowDeck * 0.55;
+    float terrainPixelBlock = drawTerrain ? (1.0 - smoothstep(26000.0, 48000.0, tTerrain)) : 0.0;
+    float tightCore = 0.9 * exp(-angG / 0.006) * (1.0 - terrainPixelBlock);
+    float wideVeil = (0.095 * exp(-angG / 0.03) + 0.016 * exp(-angG / 0.14)) * mix(1.0, 0.42, terrainPixelBlock);
+    col += uSunI * trS * sunVis * glareClear * (tightCore + wideVeil);
+  }
 
   o = vec4(min(col, vec3(900.0)), 1.0);
 }`;

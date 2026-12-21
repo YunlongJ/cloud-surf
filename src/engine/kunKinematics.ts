@@ -8,15 +8,21 @@ import {
 import type { FlightState } from './types';
 
 /**
- * True 1:1 colossal physical dimensions of the Ancient Sky Kun (沧溟巨鲲) — 5× titan scale:
- *  - Length:   8,400 meters (~8.4 km, spanning an entire mountain range)
- *  - Wingspan: 6,300 meters ("翼若垂天之云")
- *  - Height:   1,080 meters (vaulted leviathan cranium & dorsal crest)
+ * True 1:1 colossal physical dimensions of the Ancient Sky Kun (沧溟巨鲲) — 10× mythic titan scale (2× expanded):
+ *  - Length:   16,800 meters (~16.8 km, spanning an entire alpine horizon)
+ *  - Wingspan: 12,600 meters ("翼若垂天之云")
+ *  - Height:   2,160 meters (vaulted whale-leviathan cranium & dorsal crest)
  */
-export const KUN_RENDER_SCALE = 8.0;
-export const KUN_LENGTH_M = 8400;
-export const KUN_WINGSPAN_M = 6300;
-export const KUN_HEIGHT_M = 1080;
+export const KUN_RENDER_SCALE = 16.0;
+export const KUN_LENGTH_M = 16800;
+export const KUN_WINGSPAN_M = 12600;
+export const KUN_HEIGHT_M = 2160;
+
+export const KUN_BREACH_FREQ = 0.085; // ~74s full whale breach-crest-plunge cycle
+/** Strictly keep the 16.8 km Sky Kun in high-altitude sky airspace above all clouds & mountains */
+export const KUN_MIN_HIGH_ALT_M = 11200;
+/** Full-body vertical clearance above highest terrain point under the Kun's 16.8 km × 12.6 km footprint */
+export const KUN_TERRAIN_CLEARANCE_M = 5200;
 
 export interface KunEncounterState {
   active: boolean;
@@ -26,29 +32,98 @@ export interface KunEncounterState {
   wx: number;
   wy: number;
   wz: number;
-  /** Mean cruise altitude around which the Kun performs slow cloud-breaching waves */
+  /** Mean cruise altitude around which the Kun performs colossal whale breaching arcs */
   baseAlt: number;
-  /** Independent horizontal velocity vector in m/s (slow titanic ~54-72 m/s) */
+  /** Independent horizontal velocity vector in m/s */
   vx: number;
   vz: number;
-  /** Instantaneous vertical climb/dive speed from breaching arc (m/s) */
+  /** Instantaneous vertical climb/dive speed from whale breaching arc (m/s) */
   vy: number;
   yaw: number;
   pitch: number;
   bank: number;
   /** Subtle colossal sky-arc turn rate (rad/s) */
   turnRate: number;
-  /** Slow breaching phase (period ~46s) */
+  /** Whale breaching cycle phase (asymmetric surge -> crest -> plunge) */
   breachPhase: number;
-  /** Vertical breaching amplitude (m) */
+  /** Vertical whale breaching amplitude (m) */
   breachAmp: number;
-  /** Continuous slow swimming undulation & wing-beat phase (1 beat ≈ 9-10s!) */
+  /** Direction (+1/-1) of slow whale barrel-roll at breach apex */
+  breachRollSign: 1 | -1;
+  /** Instantaneous whale dorsal spinal arch (-1..+1) synced to breach crest & plunge */
+  breachArch: number;
+  /** Continuous dorso-ventral whale tail-fluke propulsion & pectoral rowing phase */
   swimPhase: number;
   age: number;
   cpaTime: number;
   duration: number;
   /** Smooth atmospheric cloud-emergence envelope (0..1) */
   visibilityAlpha: number;
+}
+
+export interface WhaleBreachSample {
+  /** Vertical offset relative to baseAlt (meters) */
+  offsetY: number;
+  /** Instantaneous vertical velocity dY/dt (m/s) */
+  vy: number;
+  /** Whale pitch angle in radians (steep nose-up breach -> level crest -> nose-down plunge) */
+  pitch: number;
+  /** Humpback-style apex barrel-bank angle in radians */
+  apexRoll: number;
+  /** Spinal arch (-1 ventral bend during breach rise, +1 arched back over crest/plunge) */
+  spinalArch: number;
+  /** Forward speed multiplier (surges on breach ascent, glides weightlessly over crest) */
+  speedFactor: number;
+}
+
+/**
+ * Pure whale breaching & porpoising trajectory profile modeled on humpback/blue whales:
+ *  - Powerful nose-up breaching ascent out of the cloud sea (+22°..+28°)
+ *  - Weightless sunlit crest with majestic slow lateral barrel-bank (±18°..24°)
+ *  - Smooth arched-back nose-down plunge (-20°..-26°) back into the clouds
+ */
+export function evaluateWhaleBreachKinematics(
+  phase: number,
+  breachAmp: number,
+  horizSpeed: number,
+  rollSign: 1 | -1 = 1,
+  breachFreq = KUN_BREACH_FREQ,
+): WhaleBreachSample {
+  const s1 = Math.sin(phase);
+  const c1 = Math.cos(phase);
+  const s2 = Math.sin(2 * phase - 0.55);
+  const c2 = Math.cos(2 * phase - 0.55);
+  const s3 = Math.sin(3 * phase);
+  const c3 = Math.cos(3 * phase);
+
+  // Asymmetric whale porpoising waveform: sharper energetic climb out of clouds, fuller lofted crest, graceful dive
+  const wave = s1 + 0.24 * s2 - 0.08 * c3;
+  const dWaveDp = c1 + 0.48 * c2 + 0.24 * s3;
+  const d2WaveDp2 = -s1 - 0.96 * s2 + 0.72 * c3;
+
+  const offsetY = wave * breachAmp;
+  const vy = dWaveDp * breachAmp * breachFreq;
+  const safeHoriz = Math.max(horizSpeed, 40);
+  const pitch = clamp(Math.atan2(vy, safeHoriz) * 1.48, -0.46, 0.48);
+
+  // Humpback whale rolls gently onto its flank near the sunlit breach apex, leveling out for the deep dive
+  const crest01 = smoothstep(0.18, 0.96, s1);
+  const apexRoll = rollSign * crest01 * 0.36;
+
+  // Spinal curvature matches real cetacean breaching: body bows upward over the crest and into the plunge
+  const spinalArch = clamp(-d2WaveDp2 * 0.65, -1, 1);
+
+  // Momentum surge during upward climb out of cloud deck, weightless hang near crest
+  const speedFactor = clamp(1.0 + 0.14 * clamp(dWaveDp, -1, 1) - 0.1 * crest01, 0.84, 1.18);
+
+  return {
+    offsetY,
+    vy,
+    pitch,
+    apexRoll,
+    spinalArch,
+    speedFactor,
+  };
 }
 
 export interface KunViewTransform {
@@ -72,7 +147,7 @@ function getHorizontalAxes(basis: CameraBasis) {
 
 /**
  * Initial Kun state: emerges gracefully out of the forward cloud horizon ~2.4s after launch
- * so the player naturally witnesses the colossal leviathan breaking through the cloud sea.
+ * so the player naturally witnesses the colossal leviathan breaching through the cloud sea.
  */
 export function createInitialKunEncounter(
   rng: () => number = Math.random,
@@ -82,18 +157,20 @@ export function createInitialKunEncounter(
     cooldown: 2.0 + rng() * 1.2,
     encounterId: 0,
     wx: 0,
-    wy: 3650,
+    wy: 12400,
     wz: 0,
-    baseAlt: 3650,
+    baseAlt: 12400,
     vx: 0,
     vy: 0,
-    vz: 60,
+    vz: 135,
     yaw: 0,
     pitch: 0,
     bank: 0,
     turnRate: 0,
     breachPhase: 0,
-    breachAmp: 155,
+    breachAmp: 920,
+    breachRollSign: 1,
+    breachArch: 0,
     swimPhase: 0,
     age: 0,
     cpaTime: 0,
@@ -103,8 +180,38 @@ export function createInitialKunEncounter(
 }
 
 /**
- * Spawn an independent 1,050m-long colossal Sky Kun gliding majestically through the cloud tops
- * on a sweeping diagonal horizon trajectory that showcases true megalophobia (巨物感).
+ * Samples the highest terrain elevation across a 9-point footprint covering the entire
+ * 16.8 km length × 12.6 km wingspan of the Sky Kun so neither its pitching snout/tail
+ * nor its barrel-rolling pectoral wingtips can ever clip ground or mountain peaks.
+ */
+function sampleKunFootprintTerrainM(
+  wx: number,
+  wz: number,
+  fx: number,
+  fz: number,
+  localTerrainM: number,
+  terrainHeightAt?: (x: number, z: number) => number,
+): number {
+  if (!terrainHeightAt) return localTerrainM;
+  const rx = fz;
+  const rz = -fx;
+  return Math.max(
+    localTerrainM,
+    terrainHeightAt(wx, wz),
+    terrainHeightAt(wx + fx * 8200, wz + fz * 8200),
+    terrainHeightAt(wx - fx * 8200, wz - fz * 8200),
+    terrainHeightAt(wx + fx * 4200, wz + fz * 4200),
+    terrainHeightAt(wx - fx * 4200, wz - fz * 4200),
+    terrainHeightAt(wx + rx * 6200, wz + rz * 6200),
+    terrainHeightAt(wx - rx * 6200, wz - rz * 6200),
+    terrainHeightAt(wx + fx * 3000 + rx * 4800, wz + fz * 3000 + rz * 4800),
+    terrainHeightAt(wx + fx * 3000 - rx * 4800, wz + fz * 3000 - rz * 4800),
+  );
+}
+
+/**
+ * Spawn an independent 16.8 km colossal Sky Kun breaching like a mythic humpback whale
+ * across the forward cloud horizon to showcase awe-inspiring megalophobia (巨物感).
  */
 export function spawnKunEncounter(
   flight: FlightState,
@@ -113,53 +220,57 @@ export function spawnKunEncounter(
   rng: () => number = Math.random,
   immediateSighting = false,
   localTerrainM = 0,
+  terrainHeightAt?: (x: number, z: number) => number,
 ): KunEncounterState {
   const { hfx, hfz, urx, urz } = getHorizontalAxes(basis);
   const playerHeadingYaw = Math.atan2(hfx, hfz);
 
-  // Sweeping majestic diagonal crossing (48°..78° across the player's cloud corridor)
-  // so the user beholds the FULL 1,050m sweeping silhouette and 780m wing-fins!
+  // Sweeping majestic diagonal crossing (50°..78° across the player's cloud corridor)
+  // so the user beholds the FULL 16.8 km whale-breach silhouette & 12.6 km wing-fins high in the sky!
   const side: 1 | -1 = rng() < 0.5 ? 1 : -1;
-  const relDeg = 52 + rng() * 26;
+  const relDeg = 50 + rng() * 28;
   const airwayYaw = playerHeadingYaw + side * relDeg * (Math.PI / 180);
 
-  // Colossal 8.4 km weight = unhurried titanic glide (~96-128 m/s)
-  const horizSpeed = 96 + rng() * 32;
-  const vx = Math.sin(airwayYaw) * horizSpeed;
-  const vz = Math.cos(airwayYaw) * horizSpeed;
+  // Titanic 16.8 km whale-glide cruising speed (~138-176 m/s)
+  const horizSpeed = 138 + rng() * 38;
+  const fx = Math.sin(airwayYaw);
+  const fz = Math.cos(airwayYaw);
+  const vx = fx * horizSpeed;
+  const vz = fz * horizSpeed;
 
-  // Monumental framing distance for an 8,400m-long, 6,300m-wingspan leviathan:
-  // At 5.4-7.2 km away, the colossal Sky Kun fills the entire cloud horizon without clipping the player!
+  // Monumental high-altitude framing distance for a 16,800m-long, 12,600m-wingspan leviathan:
+  // At 16.5-20.5 km ahead and 11.5-15 km high, the colossal Sky Kun sails across the upper sky with ZERO ground clipping!
   const forwardDistM = immediateSighting
-    ? 5400 + rng() * 950
-    : 7200 + rng() * 1900;
+    ? 16200 + rng() * 2600
+    : 18500 + rng() * 3400;
 
-  // Offset gently toward the entry side so its colossal head & 6.3 km wing-fins sweep heroically across the sky
+  // Offset gently toward the entry side so its breaching rostrum & 12.6 km wing-fins sweep heroically across the sky
   const latOffsetM = immediateSighting
-    ? -side * (520 + rng() * 480)
-    : -side * (2100 + rng() * 1150);
+    ? -side * (1800 + rng() * 1200)
+    : -side * (4200 + rng() * 2200);
 
-  // Place directly in the forward cloud corridor along its independent course
   const wx = flight.x + hfx * forwardDistM + urx * latOffsetM;
   const wz = flight.z + hfz * forwardDistM + urz * latOffsetM;
 
-  // Mythical Ancient Sky Kun roams ALL altitudes (clears 5× 1,080m body height safely above mountains up to 20,200m!)
-  const minKunAlt = Math.max(1250, localTerrainM + 950);
-  const baseAlt = clamp(flight.alt + 480 + (rng() - 0.3) * 420, minKunAlt, 20000);
-  // Start near the rising upward stroke of a cloud-sea breach!
-  const breachPhase = immediateSighting ? 0.15 : -0.55 + rng() * 0.55;
-  const breachAmp = 320 + rng() * 110;
-  const wy = clamp(baseAlt + Math.sin(breachPhase) * breachAmp, minKunAlt, 20400);
-  const breachFreq = 0.095;
-  const vy = Math.cos(breachPhase) * breachAmp * breachFreq;
-  const pitch = clamp(Math.atan2(vy, horizSpeed), -0.24, 0.24);
+  // Strictly high-altitude sky domain (>= 11,200 m and >= 5,200 m above ANY peak under its 16.8km × 12.6km footprint!)
+  const footprintGroundM = sampleKunFootprintTerrainM(wx, wz, fx, fz, localTerrainM, terrainHeightAt);
+  const minKunAlt = Math.max(KUN_MIN_HIGH_ALT_M, footprintGroundM + KUN_TERRAIN_CLEARANCE_M);
+  const breachAmp = 820 + rng() * 280;
+  const preferredHighAlt = Math.max(flight.alt + 4200, minKunAlt + breachAmp + 550);
+  const baseAlt = clamp(preferredHighAlt + (rng() - 0.3) * 1400, minKunAlt + breachAmp + 400, 21500);
 
-  // Very gentle colossal sky-arc curvature (massive ~28-45km radius turn)
-  const turnRate = side * (0.0022 + rng() * 0.0020);
-  const bank = clamp(-turnRate * 18.0, -0.14, 0.14);
+  // Start right on the dramatic upward breaching surge high above the cloud sea!
+  const breachPhase = immediateSighting ? 0.22 : -0.35 + rng() * 0.65;
+  const breachRollSign: 1 | -1 = side;
+  const breach = evaluateWhaleBreachKinematics(breachPhase, breachAmp, horizSpeed, breachRollSign);
+  const wy = clamp(baseAlt + breach.offsetY, minKunAlt, 22500);
 
-  const cpaTime = immediateSighting ? 18.0 : 32.0;
-  const duration = 120.0 + rng() * 35.0;
+  // Very gentle colossal whale-migration curve (~42-68km radius turn)
+  const turnRate = side * (0.0018 + rng() * 0.0018);
+  const bank = clamp(-turnRate * 16.0 + breach.apexRoll, -0.44, 0.44);
+
+  const cpaTime = immediateSighting ? 22.0 : 38.0;
+  const duration = 140.0 + rng() * 40.0;
 
   return {
     active: true,
@@ -170,14 +281,16 @@ export function spawnKunEncounter(
     wz,
     baseAlt,
     vx,
-    vy,
+    vy: breach.vy,
     vz,
     yaw: airwayYaw,
-    pitch,
+    pitch: breach.pitch,
     bank,
     turnRate,
     breachPhase,
     breachAmp,
+    breachRollSign,
+    breachArch: breach.spinalArch,
     swimPhase: rng() * Math.PI * 2,
     age: 0,
     cpaTime,
@@ -187,8 +300,8 @@ export function spawnKunEncounter(
 }
 
 /**
- * Step the independent colossal Sky Kun simulation.
- * Advances along its own slow sweeping migration arc + vertical cloud-sea breach wave at ANY altitude.
+ * Step the independent 16.8 km colossal Sky Kun simulation.
+ * Advances along its own sweeping whale-migration curve + dramatic breaching-and-diving arc.
  * Cleanly freezes on pause.
  */
 export function stepKunEncounter(
@@ -211,9 +324,16 @@ export function stepKunEncounter(
   if (!state.active) {
     const nextCooldown = state.cooldown - safeDt;
     if (nextCooldown <= 0) {
-      // First encounter uses scenic immediate sighting in the forward cloud corridor
       const isFirst = state.encounterId === 0;
-      return spawnKunEncounter(flight, basis, state.encounterId, rng, isFirst, localTerrainM);
+      return spawnKunEncounter(
+        flight,
+        basis,
+        state.encounterId,
+        rng,
+        isFirst,
+        localTerrainM,
+        terrainHeightAt,
+      );
     }
     return {
       ...state,
@@ -224,7 +344,7 @@ export function stepKunEncounter(
 
   const nextAge = state.age + safeDt;
 
-  // Gentle colossal curve in XZ plane
+  // Gentle colossal whale-migration curve in XZ plane
   let vx = state.vx;
   let vz = state.vz;
   if (Math.abs(state.turnRate) > 1e-6) {
@@ -237,57 +357,60 @@ export function stepKunEncounter(
     vz = nvz;
   }
 
-  const horizSpeed = Math.hypot(vx, vz) || 105;
-  const breachFreq = 0.095; // ~66s full titanic breach-and-dive wave
-  const nextBreachPhase = state.breachPhase + safeDt * breachFreq;
-  const wx = state.wx + vx * safeDt;
-  const wz = state.wz + vz * safeDt;
+  const horizSpeed = Math.hypot(vx, vz) || 150;
+  const nextBreachPhase = state.breachPhase + safeDt * KUN_BREACH_FREQ;
+  const breach = evaluateWhaleBreachKinematics(
+    nextBreachPhase,
+    state.breachAmp,
+    horizSpeed,
+    state.breachRollSign,
+  );
 
-  // Sample exact terrain beneath the Kun's massive 8,400m body (center + snout + tail + 6,300m wing flanks) so it NEVER clips mountains!
-  let groundUnderKun = localTerrainM;
-  if (terrainHeightAt) {
-    const fx = vx / horizSpeed;
-    const fz = vz / horizSpeed;
-    const rx = -fz;
-    const rz = fx;
-    groundUnderKun = Math.max(
-      terrainHeightAt(wx, wz),
-      terrainHeightAt(wx + fx * 2900, wz + fz * 2900),
-      terrainHeightAt(wx - fx * 2900, wz - fz * 2900),
-      terrainHeightAt(wx + rx * 2200, wz + rz * 2200),
-      terrainHeightAt(wx - rx * 2200, wz - rz * 2200),
-    );
-  }
-  const minKunAlt = Math.max(1150, groundUnderKun + 920);
-  const targetWy = clamp(state.baseAlt + Math.sin(nextBreachPhase) * state.breachAmp, minKunAlt, 20600);
-  // Smoothly lift above towering peaks so the 8.4 km Kun arcs gracefully over Everest without abrupt popping
+  // Modulate forward advance slightly with whale breach momentum (surges on climb, hangs gracefully at crest)
+  const wx = state.wx + vx * breach.speedFactor * safeDt;
+  const wz = state.wz + vz * breach.speedFactor * safeDt;
+
+  // Sample 9-point terrain footprint beneath the full 16.8 km × 12.6 km body so it NEVER clips ground or mountains!
+  const fx = vx / horizSpeed;
+  const fz = vz / horizSpeed;
+  const groundUnderKun = sampleKunFootprintTerrainM(
+    wx,
+    wz,
+    fx,
+    fz,
+    localTerrainM,
+    terrainHeightAt,
+  );
+  const minKunAlt = Math.max(KUN_MIN_HIGH_ALT_M, groundUnderKun + KUN_TERRAIN_CLEARANCE_M);
+  const nextBaseAlt = Math.max(state.baseAlt, minKunAlt + state.breachAmp + 350);
+  const targetWy = clamp(nextBaseAlt + breach.offsetY, minKunAlt, 22500);
+  // Smoothly lift above towering peaks (like Mount Everest) with strict hard floor at minKunAlt
   const wy =
-    targetWy > state.wy + 18
-      ? Math.max(minKunAlt, state.wy + (targetWy - state.wy) * Math.min(1, safeDt * 2.0))
-      : targetWy;
-  const vy = Math.cos(nextBreachPhase) * state.breachAmp * breachFreq;
+    targetWy > state.wy + 28
+      ? Math.max(minKunAlt, state.wy + (targetWy - state.wy) * Math.min(1, safeDt * 2.4))
+      : Math.max(minKunAlt, targetWy);
 
   const yaw = Math.atan2(vx, vz);
-  const pitch = clamp(Math.atan2(vy, horizSpeed), -0.26, 0.26);
 
-  // Weighty, hypnotic colossal wing-beat & spine undulation (~0.42 rad/s -> ~15s per monumental stroke!)
-  const nextSwimPhase = state.swimPhase + safeDt * 0.42;
+  // Authentic cetacean dorso-ventral tail-fluke strokes: slightly faster during upward breach climb, slower at sunlit crest
+  const strokeRate = 0.48 + 0.14 * clamp(breach.vy / 80, -0.5, 1.0);
+  const nextSwimPhase = state.swimPhase + safeDt * strokeRate;
 
-  // Slight organic body roll synchronized with wing-stroke & grand arc
+  // Combine whale apex barrel-roll + migration turn bank + subtle tail-stroke roll
   const bank = clamp(
-    -state.turnRate * 18.0 + Math.sin(nextSwimPhase * 0.5) * 0.055,
-    -0.2,
-    0.2,
+    -state.turnRate * 16.0 + breach.apexRoll + Math.sin(nextSwimPhase * 0.5) * 0.045,
+    -0.46,
+    0.46,
   );
 
   const distM = Math.hypot(wx - flight.x, wy - flight.alt, wz - flight.z);
-  const pastCpa = nextAge > state.cpaTime + 10.0;
+  const pastCpa = nextAge > state.cpaTime + 14.0;
 
-  // Never despawn while the player is approaching/escorting or admiring the 8.4 km titan within 26 km
+  // Never despawn while the player is approaching/escorting or admiring the 16.8 km titan within 44 km
   const shouldDespawn =
     !chasing &&
     pastCpa &&
-    (distM > 48000 || (nextAge >= state.duration && distM > 26000));
+    (distM > 78000 || (nextAge >= state.duration && distM > 44000));
 
   if (shouldDespawn) {
     return {
@@ -298,13 +421,13 @@ export function stepKunEncounter(
     };
   }
 
-  // Slow cinematic cloud-mist fade in / horizon fade out calibrated for 8.4 km viewing ranges
+  // Slow cinematic cloud-mist fade in / horizon fade out calibrated for 16.8 km viewing ranges
   const fadeIn = clamp(nextAge / 2.4, 0.08, 1);
   const fadeOutTime =
-    chasing || distM < 26000 ? 1 : clamp((state.duration - nextAge) / 5.5, 0, 1);
+    chasing || distM < 44000 ? 1 : clamp((state.duration - nextAge) / 6.0, 0, 1);
   const distFade = chasing
-    ? 1 - smoothstep(38000, 62000, distM)
-    : 1 - smoothstep(32000, 48000, distM);
+    ? 1 - smoothstep(62000, 90000, distM)
+    : 1 - smoothstep(52000, 78000, distM);
   const visibilityAlpha = clamp(Math.min(fadeIn, fadeOutTime) * distFade, 0, 1);
 
   return {
@@ -312,13 +435,15 @@ export function stepKunEncounter(
     wx,
     wy,
     wz,
+    baseAlt: nextBaseAlt,
     vx,
-    vy,
+    vy: breach.vy,
     vz,
     yaw,
-    pitch,
+    pitch: breach.pitch,
     bank,
     breachPhase: nextBreachPhase,
+    breachArch: breach.spinalArch,
     swimPhase: nextSwimPhase,
     age: nextAge,
     visibilityAlpha,
@@ -326,8 +451,8 @@ export function stepKunEncounter(
 }
 
 /**
- * Compute camera-local transform and screen indicator for the 1,050m Sky Kun.
- * Uses a generous 680m bounding radius pad so it never clips prematurely when its tail or wings remain in view!
+ * Compute camera-local transform and screen indicator for the 16.8 km Sky Kun.
+ * Uses a generous 11,200m bounding radius pad so it never clips prematurely when its tail or wings remain in view!
  */
 export function computeKunViewTransform(
   state: KunEncounterState,
@@ -365,13 +490,13 @@ export function computeKunViewTransform(
   const viewUp = worldVecToThreeView(kup, basis);
 
   const depth = -viewPos[2];
-  // 5,600m bounding sphere covers 8,400m length + 6,300m wingspan + trailing silk ribbons
-  const boundPad = 5600;
+  // 11,200m bounding sphere covers 16,800m length + 12,600m wingspan + trailing silk ribbons
+  const boundPad = 11200;
   const inView =
     state.active &&
     state.visibilityAlpha > 0.02 &&
     depth > -boundPad &&
-    depth < 62000 &&
+    depth < 92000 &&
     Math.abs(viewPos[0]) < Math.max(depth, 0) * tan[0] + boundPad &&
     Math.abs(viewPos[1]) < Math.max(depth, 0) * tan[1] + boundPad;
 
@@ -389,14 +514,14 @@ export function computeKunViewTransform(
 
 /**
  * Colossal Leviathan Escort Autopilot:
- * Guides the player into a jaw-dropping 3/4 megalophobia vantage ~540m off the Kun's flank & slightly above
- * its massive brow/wing-fin, matching its serene glide speed so the 1km leviathan fills the horizon!
+ * Guides the player into a jaw-dropping 3/4 megalophobia vantage off the 16.8 km Kun's flank & slightly above
+ * its massive brow/wing-fin, matching its serene glide speed so the breaching whale-titan fills the horizon!
  */
 export function computeKunEscortAutopilot(
   flight: FlightState,
   state: KunEncounterState,
 ): ChaseAutopilotResult {
-  const speed = Math.hypot(state.vx, state.vy, state.vz) || 60;
+  const speed = Math.hypot(state.vx, state.vy, state.vz) || 145;
   const fx = state.vx / speed;
   const fy = state.vy / speed;
   const fz = state.vz / speed;
@@ -409,14 +534,14 @@ export function computeKunEscortAutopilot(
   const relZ = flight.z - state.wz;
   const side: 1 | -1 = relX * rx + relZ * rz >= 0 ? 1 : -1;
 
-  // Dramatic 3/4 megalophobia vantage for the 8.4 km × 6.3 km titan:
-  // 1,900m ahead of center (near colossal eye & brow), 3,700m lateral (safely outside 3.15 km half-wing!), +820m above
-  const slotFwd = 1900;
-  const slotLat = 3700;
-  const slotUp = 820;
+  // Dramatic 3/4 megalophobia vantage for the 16.8 km × 12.6 km titan:
+  // 3,800m ahead of center, 8,600m lateral (safely outside 6.3 km banked half-wing!), +2,050m above
+  const slotFwd = 3800;
+  const slotLat = 8600;
+  const slotUp = 2050;
 
   const slotX = state.wx + fx * slotFwd + rx * (side * slotLat);
-  const slotY = clamp(state.wy + fy * slotFwd + slotUp, 900, 20600);
+  const slotY = clamp(state.wy + fy * slotFwd + slotUp, 9500, 22500);
   const slotZ = state.wz + fz * slotFwd + rz * (side * slotLat);
 
   const toSlotX = slotX - flight.x;
@@ -425,7 +550,7 @@ export function computeKunEscortAutopilot(
   const slotDistM = Math.hypot(toSlotX, toSlotY, toSlotZ);
   const kunDistM = Math.hypot(state.wx - flight.x, state.wy - flight.alt, state.wz - flight.z);
 
-  const caughtUp = slotDistM < 850 && kunDistM < 5600;
+  const caughtUp = slotDistM < 1800 && kunDistM < 11500;
 
   const leadTime = clamp(slotDistM / 550, 0.1, 1.4);
   const aimX = toSlotX + state.vx * leadTime;
@@ -435,9 +560,9 @@ export function computeKunEscortAutopilot(
   let desiredYaw = Math.atan2(aimX, aimZ);
   let desiredPitch = clamp(Math.atan2(aimY, Math.hypot(aimX, aimZ) || 1), -0.55, 0.55);
 
-  // Once near the vantage slot, gently angle camera inward toward the colossal 8.4 km Kun's massive flank & head!
-  if (slotDistM < 1100) {
-    const tForm = 1 - clamp(slotDistM / 1100, 0, 1);
+  // Once near the vantage slot, gently angle camera inward toward the colossal 16.8 km Kun's massive flank & head!
+  if (slotDistM < 1900) {
+    const tForm = 1 - clamp(slotDistM / 1900, 0, 1);
     const toKunX = state.wx - flight.x;
     const toKunY = state.wy - flight.alt;
     const toKunZ = state.wz - flight.z;
@@ -447,8 +572,8 @@ export function computeKunEscortAutopilot(
     let dBlend = kunYaw - desiredYaw;
     while (dBlend > Math.PI) dBlend -= Math.PI * 2;
     while (dBlend < -Math.PI) dBlend += Math.PI * 2;
-    desiredYaw += dBlend * tForm * 0.72;
-    desiredPitch += (kunPitch - desiredPitch) * tForm * 0.72;
+    desiredYaw += dBlend * tForm * 0.74;
+    desiredPitch += (kunPitch - desiredPitch) * tForm * 0.74;
   }
 
   let dYaw = desiredYaw - flight.yaw;
@@ -462,13 +587,13 @@ export function computeKunEscortAutopilot(
   const closingDot =
     (toSlotX * Math.sin(flight.yaw) + toSlotZ * Math.cos(flight.yaw)) / Math.max(slotDistM, 1);
   let targetSpeed: number;
-  if (slotDistM > 820) {
+  if (slotDistM > 1400) {
     const turnBrake = closingDot > 0.2 ? 1.0 : 0.45;
-    const surge = clamp(slotDistM * 0.42, 80, 380) * turnBrake;
-    targetSpeed = clamp(speed + surge, 95, 460);
+    const surge = clamp(slotDistM * 0.38, 100, 380) * turnBrake;
+    targetSpeed = clamp(speed + surge, 115, 460);
   } else {
     const alongErr = toSlotX * fx + toSlotY * fy + toSlotZ * fz;
-    targetSpeed = clamp(speed + clamp(alongErr * 0.35, -45, 75), 62, 260);
+    targetSpeed = clamp(speed + clamp(alongErr * 0.35, -50, 85), 95, 310);
   }
 
   return {

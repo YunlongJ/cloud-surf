@@ -2,6 +2,7 @@ import { clamp, computeCloudDeckTopM, smoothstep, WORLD_WRAP } from './presets';
 import type { AircraftEncounterState } from './aircraftKinematics';
 import type { KunEncounterState } from './kunKinematics';
 import type { SerpentPose } from './serpentKinematics';
+import { WILDLIFE_SPECIES_MAP, type WildlifeGroupState } from './altitudeWildlife';
 import type { CloudShapeParams, FlightState } from './types';
 
 /** Number of GPU 3D wake capsule segments passed to FS_CLOUD and FS_COMPOSITE */
@@ -309,43 +310,43 @@ export function packWakeUniforms(
     }
   }
 
-  // 3. Colossal 8,400m Ancient Sky Kun cloud-parting canyon (slots 6..7: clean body cleave + wing-stroke pulsing wake)
+  // 3. Colossal 16,800m Ancient Sky Kun whale-breaching cloud-parting canyon (slots 6..7)
   if (idx < MAX_WAKE_CAPSULES && kunEnabled && kun && kun.active && kun.visibilityAlpha > 0.05) {
     const dx = kun.wx - flight.x;
     const dy = kun.wy - flight.alt;
     const dz = kun.wz - flight.z;
     const dist = Math.hypot(dx, dy, dz);
-    if (dist < 62000) {
+    if (dist < 90000) {
       const vLen = Math.hypot(kun.vx, kun.vy, kun.vz) || 1;
       const fx = kun.vx / vLen;
       const fy = kun.vy / vLen;
       const fz = kun.vz / vLen;
 
-      // Primary 8,400m body cleave capsule (cleaves a colossal ~4 km sky canyon through cloud decks!)
+      // Primary 16,800m body cleave capsule (cleaves a colossal sky canyon as it breaches through cloud decks!)
       const o1 = idx * 4;
-      outA[o1 + 0] = dx + fx * 3800;
-      outA[o1 + 1] = dy + fy * 3800;
-      outA[o1 + 2] = dz + fz * 3800;
-      outA[o1 + 3] = 1950;
-      outB[o1 + 0] = dx - fx * 4300;
-      outB[o1 + 1] = dy - fy * 4300;
-      outB[o1 + 2] = dz - fz * 4300;
+      outA[o1 + 0] = dx + fx * 7600;
+      outA[o1 + 1] = dy + fy * 7600;
+      outA[o1 + 2] = dz + fz * 7600;
+      outA[o1 + 3] = 3600;
+      outB[o1 + 0] = dx - fx * 8600;
+      outB[o1 + 1] = dy - fy * 8600;
+      outB[o1 + 2] = dz - fz * 8600;
       outB[o1 + 3] = clamp(kun.visibilityAlpha * 1.0, 0, 1);
-      vortexBuf[idx] = 0.16 * kun.visibilityAlpha;
+      vortexBuf[idx] = 0.18 * kun.visibilityAlpha;
       idx++;
 
-      // Trailing billowing 11 km cloud-sea canyon pulsing transiently with the Kun's slow wing-stroke
+      // Trailing billowing 20 km cloud-sea canyon pulsing with the Kun's dorso-ventral whale tail-fluke stroke
       if (idx < MAX_WAKE_CAPSULES) {
         const o2 = idx * 4;
-        outA[o2 + 0] = dx - fx * 4200;
-        outA[o2 + 1] = dy - fy * 4200;
-        outA[o2 + 2] = dz - fz * 4200;
-        outA[o2 + 3] = 2200;
-        outB[o2 + 0] = dx - fx * 11500;
-        outB[o2 + 1] = dy - fy * 11500;
-        outB[o2 + 2] = dz - fz * 11500;
+        outA[o2 + 0] = dx - fx * 8400;
+        outA[o2 + 1] = dy - fy * 8400;
+        outA[o2 + 2] = dz - fz * 8400;
+        outA[o2 + 3] = 4000;
+        outB[o2 + 0] = dx - fx * 20000;
+        outB[o2 + 1] = dy - fy * 20000;
+        outB[o2 + 2] = dz - fz * 20000;
         outB[o2 + 3] = clamp(kun.visibilityAlpha * 0.72, 0, 1);
-        const wingStrokePulse = 0.15 + 0.45 * Math.pow(Math.abs(Math.sin(kun.swimPhase)), 1.6);
+        const wingStrokePulse = 0.16 + 0.48 * Math.pow(Math.abs(Math.sin(kun.swimPhase)), 1.6);
         vortexBuf[idx] = wingStrokePulse * kun.visibilityAlpha;
         idx++;
       }
@@ -362,12 +363,14 @@ export interface PackedOcclusionUniforms {
   kunEnd: Float32Array;
   serpStart: Float32Array;
   serpEnd: Float32Array;
+  wildStart: Float32Array;
+  wildEnd: Float32Array;
 }
 
 /**
- * Builds camera-relative 3D bounding segments for Aircraft, Colossal 1,680m Sky Kun,
- * and nearest Snow-Mountain White Serpent so FS_COMPOSITE computes exact per-pixel
- * foreground volumetric cloud occlusion & distance haze!
+ * Builds camera-relative 3D bounding segments for Aircraft, Colossal 16.8 km Sky Kun,
+ * Snow-Mountain White Serpent, and nearest altitude wildlife group so FS_COMPOSITE computes
+ * exact per-pixel foreground volumetric cloud occlusion & distance haze!
  */
 export function computeEntityOcclusionSegments(
   flight: FlightState,
@@ -375,6 +378,7 @@ export function computeEntityOcclusionSegments(
   kun: KunEncounterState | null,
   serpents?: SerpentPose[],
   creaturesEnabled = true,
+  wildlifeGroup?: WildlifeGroupState | null,
 ): PackedOcclusionUniforms {
   const airStart = new Float32Array([0, 0, 0, 1]);
   const airEnd = new Float32Array([0, 0, 0, 0]);
@@ -382,6 +386,8 @@ export function computeEntityOcclusionSegments(
   const kunEnd = new Float32Array([0, 0, 0, 0]);
   const serpStart = new Float32Array([0, 0, 0, 1]);
   const serpEnd = new Float32Array([0, 0, 0, 0]);
+  const wildStart = new Float32Array([0, 0, 0, 1]);
+  const wildEnd = new Float32Array([0, 0, 0, 0]);
 
   if (aircraft && aircraft.active && aircraft.visibilityAlpha > 0.01) {
     const dx = aircraft.wx - flight.x;
@@ -392,8 +398,8 @@ export function computeEntityOcclusionSegments(
     const fy = aircraft.vy / vLen;
     const fz = aircraft.vz / vLen;
     const nose = aircraft.type === 'airliner' ? 35 : aircraft.type === 'business_jet' ? 20 : 14;
-    const tail = aircraft.type === 'airliner' ? 240 : 165;
-    const rad = aircraft.type === 'airliner' ? 68 : 42;
+    const tail = aircraft.type === 'airliner' ? 820 : aircraft.type === 'business_jet' ? 640 : 480;
+    const rad = aircraft.type === 'airliner' ? 76 : 48;
     airStart[0] = dx + fx * nose;
     airStart[1] = dy + fy * nose;
     airStart[2] = dz + fz * nose;
@@ -412,13 +418,13 @@ export function computeEntityOcclusionSegments(
     const fx = kun.vx / vLen;
     const fy = kun.vy / vLen;
     const fz = kun.vz / vLen;
-    kunStart[0] = dx + fx * 4100;
-    kunStart[1] = dy + fy * 4100;
-    kunStart[2] = dz + fz * 4100;
-    kunStart[3] = 3400;
-    kunEnd[0] = dx - fx * 4600;
-    kunEnd[1] = dy - fy * 4600;
-    kunEnd[2] = dz - fz * 4600;
+    kunStart[0] = dx + fx * 8200;
+    kunStart[1] = dy + fy * 8200;
+    kunStart[2] = dz + fz * 8200;
+    kunStart[3] = 6400;
+    kunEnd[0] = dx - fx * 9200;
+    kunEnd[1] = dy - fy * 9200;
+    kunEnd[2] = dz - fz * 9200;
     kunEnd[3] = 1;
   }
 
@@ -449,5 +455,25 @@ export function computeEntityOcclusionSegments(
     }
   }
 
-  return { airStart, airEnd, kunStart, kunEnd, serpStart, serpEnd };
+  if (creaturesEnabled && wildlifeGroup && wildlifeGroup.active && wildlifeGroup.visibilityAlpha > 0.01) {
+    const spec = WILDLIFE_SPECIES_MAP[wildlifeGroup.species];
+    const dx = wildlifeGroup.wx - flight.x;
+    const dy = wildlifeGroup.wy - flight.alt;
+    const dz = wildlifeGroup.wz - flight.z;
+    const vLen = Math.hypot(wildlifeGroup.vx, wildlifeGroup.vy, wildlifeGroup.vz) || 1;
+    const fx = wildlifeGroup.vx / vLen;
+    const fy = wildlifeGroup.vy / vLen;
+    const fz = wildlifeGroup.vz / vLen;
+    const halfSpan = spec.motionStyle === 'whale_breach' ? 360 : 120;
+    wildStart[0] = dx + fx * halfSpan;
+    wildStart[1] = dy + fy * halfSpan;
+    wildStart[2] = dz + fz * halfSpan;
+    wildStart[3] = Math.max(95, spec.groupRadiusM);
+    wildEnd[0] = dx - fx * halfSpan;
+    wildEnd[1] = dy - fy * halfSpan;
+    wildEnd[2] = dz - fz * halfSpan;
+    wildEnd[3] = 1;
+  }
+
+  return { airStart, airEnd, kunStart, kunEnd, serpStart, serpEnd, wildStart, wildEnd };
 }

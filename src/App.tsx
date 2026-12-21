@@ -27,6 +27,7 @@ import { TouchFlightControls } from './components/TouchFlightControls';
 import { ControlSheet } from './components/ControlSheet';
 import {
   UI_STRINGS,
+  getStoredLocale,
   loadLocale,
   saveLocale,
   translateEngineError,
@@ -365,12 +366,27 @@ export default function App() {
   }, [sky]);
 
   useEffect(() => {
-    saveLocale(locale);
     if (typeof document !== 'undefined') {
       document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
       document.title = UI_STRINGS[locale].docTitle;
     }
   }, [locale]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onLanguageChange = () => {
+      if (!getStoredLocale()) {
+        setLocale(loadLocale());
+      }
+    };
+    window.addEventListener('languagechange', onLanguageChange);
+    return () => window.removeEventListener('languagechange', onLanguageChange);
+  }, []);
+
+  const handleLocaleChange = useCallback((nextLocale: AppLocale) => {
+    saveLocale(nextLocale);
+    setLocale(nextLocale);
+  }, []);
 
   const handleFlightChange = useCallback((patch: Partial<FlightState>) => {
     rendererRef.current?.updateFlight(patch);
@@ -586,7 +602,7 @@ export default function App() {
         quality={sky.quality}
         hideCreatures={!sky.kunEnabled}
         onClose={() => setSheetOpen(false)}
-        onLocaleChange={setLocale}
+        onLocaleChange={handleLocaleChange}
         onQualityChange={(q: QualityTier) => setSky((prev) => ({ ...prev, quality: q }))}
         onToggleHideCreatures={handleToggleKun}
       />

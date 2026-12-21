@@ -211,34 +211,74 @@ export function translateEngineError(rawMsg: string, locale: AppLocale): string 
 
 export function normalizeLocale(input?: string | null): AppLocale | null {
   if (!input) return null;
-  const lower = input.trim().toLowerCase();
+  const lower = input.trim().toLowerCase().replace(/_/g, '-');
   if (lower === 'en' || lower.startsWith('en-')) return 'en';
   if (lower === 'zh' || lower.startsWith('zh-')) return 'zh';
   return null;
 }
 
+/**
+ * Automatically detects the best app locale ('zh' | 'en') from the browser's
+ * language preference list (`navigator.languages` / `navigator.language`).
+ * - Matches the highest-priority Chinese (`zh*`) or English (`en*`) tag.
+ * - Non-Chinese browser locales (e.g. `fr-FR`, `ja-JP`, `de-DE`) automatically default to `'en'`.
+ * - Returns `null` when no browser language info is available.
+ */
+export function detectBrowserLocale(
+  browserLangs?: readonly string[] | string | null,
+): AppLocale | null {
+  if (!browserLangs) return null;
+  const list = typeof browserLangs === 'string' ? [browserLangs] : browserLangs;
+  let sawAnyValidTag = false;
+  for (const raw of list) {
+    if (!raw || !raw.trim()) continue;
+    sawAnyValidTag = true;
+    const matched = normalizeLocale(raw);
+    if (matched) return matched;
+  }
+  return sawAnyValidTag ? 'en' : null;
+}
+
 export function resolveInitialLocale(
   queryLang?: string | null,
   storedLang?: string | null,
+  browserLangs?: readonly string[] | string | null,
 ): AppLocale {
-  return normalizeLocale(queryLang) ?? normalizeLocale(storedLang) ?? 'zh';
+  return (
+    normalizeLocale(queryLang) ??
+    normalizeLocale(storedLang) ??
+    detectBrowserLocale(browserLangs) ??
+    'zh'
+  );
+}
+
+export function getStoredLocale(): AppLocale | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return normalizeLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function getBrowserLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return [];
+  if (Array.isArray(navigator.languages) && navigator.languages.length > 0) {
+    return navigator.languages;
+  }
+  return navigator.language ? [navigator.language] : [];
 }
 
 export function loadLocale(): AppLocale {
   if (typeof window === 'undefined') return 'zh';
   let queryLang: string | null = null;
-  let storedLang: string | null = null;
   try {
     queryLang = new URLSearchParams(window.location.search).get('lang');
   } catch {
     // Ignore URL parse errors
   }
-  try {
-    storedLang = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-  } catch {
-    // Ignore storage access errors in restricted iframes
-  }
-  return resolveInitialLocale(queryLang, storedLang);
+  const storedLang = getStoredLocale();
+  return resolveInitialLocale(queryLang, storedLang, getBrowserLanguages());
 }
 
 export function saveLocale(locale: AppLocale): void {

@@ -224,5 +224,5 @@ export interface TelemetrySnapshot {
   serpentDistanceM: number;
   serpentVisible: boolean;
   /** Most recent solid-body collision contact (anti-clipping feedback) */
-  lastCollider: 'none' | 'terrain' | 'water' | 'serpent' | 'kun' | 'aircraft';
+  lastCollider: 'none' | 'terrain' | 'water' | 'serpent' | 'kun' | 'wildlife' | 'aircraft';
 }

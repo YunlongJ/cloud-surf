@@ -1174,7 +1174,7 @@ out float vTreeSeed;
 out float vTreeFade;
 
 const float RGM = 6360000.0;
-const float NEAR_Z = 15.0;
+const float NEAR_Z = 5.0;
 const float FAR_Z = 68000.0;
 
 float cr1D(float p0, float p1, float p2, float p3, float t) {
@@ -1763,6 +1763,8 @@ uniform vec4 uKunStart; // xyz = rel snout (m), w = radius (m)
 uniform vec4 uKunEnd;   // xyz = rel tail (m), w = active (0/1)
 uniform vec4 uSerpStart; // xyz = rel head (m), w = radius (m)
 uniform vec4 uSerpEnd;   // xyz = rel tail (m), w = active (0/1)
+uniform vec4 uWildStart; // xyz = rel wildlife lead (m), w = radius (m)
+uniform vec4 uWildEnd;   // xyz = rel wildlife tail (m), w = active (0/1)
 uniform vec3 uSunDir, uMoonDir;
 uniform float uNight;
 uniform vec3 uSunI;
@@ -2211,25 +2213,59 @@ void main() {
                  + texture(uOverlay, clamp(ovUv + vec2( probeOff.x, -probeOff.y), vec2(0.001), vec2(0.999))).a
                  + texture(uOverlay, clamp(ovUv + vec2(-probeOff.x, -probeOff.y), vec2(0.001), vec2(0.999))).a;
     if (probeA > 0.003) {
-      // Resolve exact 3D ray depth tEntity for whichever entity occupies this pixel (Aircraft, 1,680m Sky Kun, or Snow-Mountain White Serpent)
+      // Resolve exact 3D ray depth tEntity for whichever entity actually occupies this pixel.
+      // Tight hit-radius gating prevents a close aircraft or bird from stealing tEntity on sky pixels
+      // belonging to the 16.8 km Sky Kun or Everest White Serpent behind it!
       float tEntity = 16000.0;
       float bestScore = 1e9;
+      float bestHitDepth = 1e9;
+      bool anyDirectHit = false;
       bool isSerpent = false;
+
       if (uAirEnd.w > 0.5) {
         float tA;
         float dA = raySegDist(rd, uAirStart.xyz, uAirEnd.xyz, tA);
-        float scoreA = dA / max(uAirStart.w, 10.0);
-        if (scoreA < bestScore) {
+        float rA = max(uAirStart.w, 12.0);
+        float scoreA = dA / rA;
+        if (dA < rA * 1.45) {
+          anyDirectHit = true;
+          bestHitDepth = tA;
+          tEntity = tA;
+          isSerpent = false;
+        } else if (!anyDirectHit && scoreA < bestScore) {
           bestScore = scoreA;
           tEntity = tA;
+          isSerpent = false;
+        }
+      }
+      if (uWildEnd.w > 0.5) {
+        float tW;
+        float dW = raySegDist(rd, uWildStart.xyz, uWildEnd.xyz, tW);
+        float rW = max(uWildStart.w, 70.0);
+        float scoreW = dW / rW;
+        if (dW < rW * 1.55 && tW < bestHitDepth) {
+          anyDirectHit = true;
+          bestHitDepth = tW;
+          tEntity = tW;
+          isSerpent = false;
+        } else if (!anyDirectHit && scoreW < bestScore) {
+          bestScore = scoreW;
+          tEntity = tW;
           isSerpent = false;
         }
       }
       if (uKunEnd.w > 0.5) {
         float tK;
         float dK = raySegDist(rd, uKunStart.xyz, uKunEnd.xyz, tK);
-        float scoreK = dK / max(uKunStart.w, 60.0);
-        if (scoreK < bestScore) {
+        // 16.8 km Sky Kun has 6,300 m half-wingspan + trailing silk veils -> generous lateral wing envelope
+        float rK = max(uKunStart.w, 6800.0);
+        float scoreK = dK / rK;
+        if (dK < rK * 1.25 && tK < bestHitDepth) {
+          anyDirectHit = true;
+          bestHitDepth = tK;
+          tEntity = tK;
+          isSerpent = false;
+        } else if (!anyDirectHit && scoreK < bestScore) {
           bestScore = scoreK;
           tEntity = tK;
           isSerpent = false;
@@ -2238,8 +2274,14 @@ void main() {
       if (uSerpEnd.w > 0.5) {
         float tS;
         float dS = raySegDist(rd, uSerpStart.xyz, uSerpEnd.xyz, tS);
-        float scoreS = dS / max(uSerpStart.w, 90.0);
-        if (scoreS < bestScore) {
+        float rS = max(uSerpStart.w, 90.0);
+        float scoreS = dS / rS;
+        if (dS < rS * 1.35 && tS < bestHitDepth) {
+          anyDirectHit = true;
+          bestHitDepth = tS;
+          tEntity = tS;
+          isSerpent = true;
+        } else if (!anyDirectHit && scoreS < bestScore) {
           bestScore = scoreS;
           tEntity = tS;
           isSerpent = true;

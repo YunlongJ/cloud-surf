@@ -46,9 +46,25 @@ import {
   KUN_WINGSPAN_M,
   computeKunEscortAutopilot,
   computeKunViewTransform,
+  evaluateWhaleBreachKinematics,
   spawnKunEncounter,
   stepKunEncounter,
 } from './kunKinematics';
+import {
+  WILDLIFE_SPECIES,
+  createAltitudeWildlifeState,
+  getEligibleWildlifeSpecies,
+  spawnWildlifeGroup,
+  stepAltitudeWildlife,
+} from './altitudeWildlife';
+import {
+  MAX_RIBBON_INDICES,
+  MAX_RIBBON_VERTS,
+  createContrailSimulation,
+  evaluateContrailPuffVisual,
+  packContrailRibbonGeometry,
+  stepContrailSimulation,
+} from './contrailSystem';
 import {
   FRONT_END_DIST_M,
   FRONT_START_DIST_M,
@@ -95,9 +111,12 @@ import {
   PLAYER_SERPENT_BUFFER_M,
   PLAYER_WATER_CLEARANCE_M,
   resolveAllSolidCollisions,
+  resolveKunSolidCollision,
+  resolveWildlifeSolidCollision,
 } from './collision';
 import {
   UI_STRINGS,
+  detectBrowserLocale,
   normalizeLocale,
   resolveInitialLocale,
   translateEngineError,
@@ -534,18 +553,19 @@ test('spatial weather fronts materialize 34km ahead on the horizon and sweep smo
   assert.equal(completed, true, 'front should cleanly complete after sweeping behind camera');
 });
 
-test('colossal 8.4km Sky Kun (5x scale) swims independently, freezes on pause, and escort autopilot respects fighter speed cap', () => {
-  assert.ok(KUN_LENGTH_M >= 8000 && KUN_WINGSPAN_M >= 6000);
-  const flight = { ...INITIAL_FLIGHT, x: 0, z: 0, alt: 4100, yaw: 0, pitch: 0, roll: 0, speed: 180 };
+test('colossal 16.8km Sky Kun (2x expanded) performs whale breaching arcs, freezes on pause, and escort autopilot respects fighter speed cap', () => {
+  assert.ok(KUN_LENGTH_M >= 16000 && KUN_WINGSPAN_M >= 12000);
+  const flight = { ...INITIAL_FLIGHT, x: 0, z: 0, alt: 4400, yaw: 0, pitch: 0, roll: 0, speed: 180 };
   let basis = computeCameraBasis(flight.yaw, flight.pitch, flight.roll);
   const tan = computeViewportTan(375, 812);
 
   let kun = spawnKunEncounter(flight, basis, 0, () => 0.4, true);
   assert.equal(kun.active, true);
   const initView = computeKunViewTransform(kun, flight, basis, tan);
-  assert.ok(initView.distanceM > 3500 && initView.distanceM < 12000, `initial Kun distance ${initView.distanceM}m`);
+  assert.ok(initView.distanceM > 7000 && initView.distanceM < 24000, `initial Kun distance ${initView.distanceM}m`);
+  assert.ok(kun.wy >= 11200, `colossal Sky Kun must cruise strictly at high altitude (>=11,200m), got ${kun.wy.toFixed(0)}m`);
 
-  // Pause cleanly freezes Kun coordinates and wing-beat clock
+  // Pause cleanly freezes Kun coordinates and whale swimming clock
   const frozen = stepKunEncounter(kun, flight, basis, 0.1, () => 0.5, true, false);
   assert.equal(frozen.wx, kun.wx);
   assert.equal(frozen.wy, kun.wy);
@@ -556,7 +576,7 @@ test('colossal 8.4km Sky Kun (5x scale) swims independently, freezes on pause, a
   let minDist = Infinity;
   let everCaught = false;
   const dt = 0.05;
-  for (let i = 0; i < 420; i++) {
+  for (let i = 0; i < 850; i++) {
     const ap = computeKunEscortAutopilot(flight, kun);
     assert.ok(ap.targetSpeed <= MAX_FIGHTER_SPEED_MS, `Kun escort speed ${ap.targetSpeed} exceeded fighter cap`);
     const prop = stepFighterPropulsion(flight.speed, ap.targetSpeed, flight.pitch, dt, false);
@@ -574,7 +594,7 @@ test('colossal 8.4km Sky Kun (5x scale) swims independently, freezes on pause, a
     minDist = Math.min(minDist, dist);
     if (ap.caughtUp) everCaught = true;
   }
-  assert.ok(minDist < 5400, `expected escort to close within 5400m of 8.4km Sky Kun, got ${minDist.toFixed(0)}m`);
+  assert.ok(minDist < 9600, `expected escort to close within 9600m of 16.8km Sky Kun, got ${minDist.toFixed(0)}m`);
   assert.equal(everCaught, true, 'escort autopilot should achieve scenic megalophobia formation');
 });
 
@@ -851,7 +871,8 @@ test('aircraft strictly obey altitude envelopes & Mount Everest no-fly zone whil
     `fighter alt ${highFighter.wy} out of bounds`,
   );
 
-  // 3. Ancient Sky Kun can be encountered at ANY altitude: low Huangshan (1,950m), Everest summit (8,620m), and stratosphere (16,500m)!
+  // 3. Ancient Sky Kun can be encountered from ANY player altitude, while strictly cruising in high-altitude airspace
+  // (>= 11,200m and >= terrain + 5,200m) so its 16.8km pitched body & rolled wingtips NEVER clip ground or peaks!
   for (const scenario of [
     { name: 'Huangshan', alt: 1950, terrain: 1450 },
     { name: 'Everest', alt: 8620, terrain: 7600 },
@@ -861,13 +882,10 @@ test('aircraft strictly obey altitude envelopes & Mount Everest no-fly zone whil
     const b = computeCameraBasis(f.yaw, f.pitch, f.roll);
     const kun = spawnKunEncounter(f, b, 0, () => 0.5, true, scenario.terrain);
     assert.equal(kun.active, true, `Sky Kun should appear at ${scenario.name} (${scenario.alt}m)`);
+    const minHighAlt = Math.max(11200, scenario.terrain + 5200);
     assert.ok(
-      Math.abs(kun.wy - scenario.alt) < 900,
-      `Sky Kun at ${scenario.name} spawned at ${kun.wy.toFixed(0)}m, expected near ${scenario.alt}m`,
-    );
-    assert.ok(
-      kun.wy >= scenario.terrain + 250,
-      `Sky Kun at ${scenario.name} (${kun.wy.toFixed(0)}m) must clear terrain (${scenario.terrain}m)`,
+      kun.wy >= minHighAlt,
+      `Sky Kun at ${scenario.name} (${kun.wy.toFixed(0)}m) must stay at high altitude >= ${minHighAlt}m`,
     );
   }
 });
@@ -944,19 +962,28 @@ test('colossal 5x Snow-Mountain White Serpent is locked strictly to a single sno
   assert.equal(segs.serpEnd[3], 1, 'occlusion segment should activate for nearby 5x White Serpent');
 });
 
-test('upgraded 5x (8,400m) Sky Kun has magnified scale and clears Mount Everest terrain without clipping', () => {
-  assert.ok(KUN_RENDER_SCALE >= 7.5, `expected KUN_RENDER_SCALE >= 7.5, got ${KUN_RENDER_SCALE}`);
-  assert.ok(KUN_LENGTH_M >= 8000, `expected KUN_LENGTH_M >= 8000m, got ${KUN_LENGTH_M}`);
-  assert.ok(KUN_WINGSPAN_M >= 6000, `expected KUN_WINGSPAN_M >= 6000m, got ${KUN_WINGSPAN_M}`);
+test('upgraded 2x (16,800m) Sky Kun performs whale breaching arcs and clears Mount Everest terrain without clipping', () => {
+  assert.equal(KUN_RENDER_SCALE, 16.0, `expected KUN_RENDER_SCALE === 16.0, got ${KUN_RENDER_SCALE}`);
+  assert.equal(KUN_LENGTH_M, 16800, `expected KUN_LENGTH_M === 16800m, got ${KUN_LENGTH_M}`);
+  assert.equal(KUN_WINGSPAN_M, 12600, `expected KUN_WINGSPAN_M === 12600m, got ${KUN_WINGSPAN_M}`);
+
+  // Verify authentic whale breaching trajectory: steep nose-up surge -> lofted sunlit crest with apex roll -> nose-down plunge
+  const rise = evaluateWhaleBreachKinematics(0.05, 950, 150, 1);
+  const crest = evaluateWhaleBreachKinematics(Math.PI * 0.52, 950, 150, 1);
+  const plunge = evaluateWhaleBreachKinematics(Math.PI * 1.02, 950, 150, 1);
+  assert.ok(rise.pitch > 0.25, `whale breach ascent should pitch strongly nose-up, got ${rise.pitch}`);
+  assert.ok(crest.offsetY > 750, `whale crest should soar well above base altitude, got ${crest.offsetY}`);
+  assert.ok(crest.apexRoll > 0.25, `whale breach apex should exhibit humpback barrel-bank, got ${crest.apexRoll}`);
+  assert.ok(plunge.pitch < -0.22, `whale dive should pitch nose-down back into clouds, got ${plunge.pitch}`);
 
   const hf = generateAlpineHeightfield(256, TERRAIN_SPAN_M);
   const everest = getLandmarkById('everest')!;
   const everestPeakH = hf.heightAt(everest.worldX, everest.worldZ, 1.0);
   const flight = {
     ...INITIAL_FLIGHT,
-    x: everest.worldX - 5800,
+    x: everest.worldX - 9800,
     z: everest.worldZ,
-    alt: everestPeakH + 600,
+    alt: everestPeakH + 1200,
     yaw: Math.PI / 2,
     pitch: 0,
     roll: 0,
@@ -980,8 +1007,8 @@ test('upgraded 5x (8,400m) Sky Kun has magnified scale and clears Mount Everest 
   }
   const terrainUnderKun = hf.heightAt(kun.wx, kun.wz, 1.0);
   assert.ok(
-    kun.wy >= terrainUnderKun + 850,
-    `8,400m Sky Kun must clear Everest terrain (${kun.wy.toFixed(0)}m vs ${terrainUnderKun.toFixed(0)}m)`,
+    kun.wy >= terrainUnderKun + 1700,
+    `16,800m Sky Kun must clear Everest terrain (${kun.wy.toFixed(0)}m vs ${terrainUnderKun.toFixed(0)}m)`,
   );
 });
 
@@ -1065,7 +1092,7 @@ test('solid-body anti-clipping collision solver blocks piercing terrain, water, 
     `resolved distance to serpent head (${distToHead.toFixed(1)}m) must clear solid body`,
   );
 
-  // 4. 8,400m (5x) Sky Kun solid collision: flying into Kun's colossal torso OR swept pectoral wing pushes camera cleanly outside!
+  // 4. 16,800m (10x) Sky Kun solid collision: flying into Kun's colossal torso OR swept pectoral wing pushes camera cleanly outside!
   const skyFlight = { ...INITIAL_FLIGHT, x: 0, z: 0, alt: 5500, yaw: 0, pitch: 0, roll: 0 };
   const skyBasis = computeCameraBasis(0, 0, 0);
   const kun = {
@@ -1075,13 +1102,13 @@ test('solid-body anti-clipping collision solver blocks piercing terrain, water, 
     wz: 0,
     vx: 0,
     vy: 0,
-    vz: 60,
+    vz: 140,
     yaw: 0,
     pitch: 0,
     bank: 0,
     swimPhase: 0,
   };
-  const intoKunTorso = { ...skyFlight, x: 90, alt: 5550, z: 120 };
+  const intoKunTorso = { ...skyFlight, x: 180, alt: 5600, z: 240 };
   const kunTorsoHit = resolveAllSolidCollisions(
     intoKunTorso,
     hf,
@@ -1092,12 +1119,12 @@ test('solid-body anti-clipping collision solver blocks piercing terrain, water, 
     null,
     false,
   );
-  assert.equal(kunTorsoHit.collided, true, 'flying into 8,400m Sky Kun torso must be blocked');
+  assert.equal(kunTorsoHit.collided, true, 'flying into 16,800m Sky Kun torso must be blocked');
   assert.equal(kunTorsoHit.collider, 'kun');
-  assert.ok(Math.hypot(kunTorsoHit.x, kunTorsoHit.alt - 5500) >= 650, 'player pushed outside 5x Sky Kun hull radius');
+  assert.ok(Math.hypot(kunTorsoHit.x, kunTorsoHit.alt - 5500) >= 1300, 'player pushed outside 16.8km Sky Kun hull radius');
 
-  // Swept mid-wing check (+1,750m lateral, -80m longitudinal along the swept pectoral fin)
-  const intoKunWing = { ...skyFlight, x: 1750, alt: 5460, z: -80 };
+  // Swept mid-wing check (+3,500m lateral, -160m longitudinal along the swept pectoral fin)
+  const intoKunWing = { ...skyFlight, x: 3500, alt: 5400, z: -160 };
   const kunWingHit = resolveAllSolidCollisions(
     intoKunWing,
     hf,
@@ -1108,7 +1135,7 @@ test('solid-body anti-clipping collision solver blocks piercing terrain, water, 
     null,
     false,
   );
-  assert.equal(kunWingHit.collided, true, 'flying into 8,400m Sky Kun swept wing must be blocked');
+  assert.equal(kunWingHit.collided, true, 'flying into 16,800m Sky Kun swept wing must be blocked');
   assert.equal(kunWingHit.collider, 'kun');
 
   // 5. Aircraft solid collision: flying straight into active airliner pushes camera outside fuselage capsule
@@ -1137,10 +1164,24 @@ test('solid-body anti-clipping collision solver blocks piercing terrain, water, 
 test('bilingual zh/en i18n resolves preferences and translates HUD, settings, weather, and landmarks', () => {
   assert.equal(normalizeLocale('en-US'), 'en');
   assert.equal(normalizeLocale('zh-CN'), 'zh');
+  assert.equal(normalizeLocale('zh_TW'), 'zh');
   assert.equal(normalizeLocale('fr'), null);
-  assert.equal(resolveInitialLocale('en', 'zh'), 'en', 'URL query param takes priority');
-  assert.equal(resolveInitialLocale(null, 'en'), 'en', 'stored preference persists across reloads');
-  assert.equal(resolveInitialLocale(null, null), 'zh', 'defaults cleanly to Chinese');
+
+  // Automatic browser language detection (navigator.languages / navigator.language)
+  assert.equal(detectBrowserLocale(['en-US', 'en']), 'en');
+  assert.equal(detectBrowserLocale(['zh-CN', 'en-US']), 'zh');
+  assert.equal(detectBrowserLocale(['zh-Hant-TW']), 'zh');
+  assert.equal(detectBrowserLocale(['fr-FR', 'zh-CN']), 'zh', 'picks first supported zh/en tag in priority order');
+  assert.equal(detectBrowserLocale(['ja-JP', 'de-DE']), 'en', 'non-Chinese browsers fall back cleanly to English');
+  assert.equal(detectBrowserLocale([]), null);
+
+  // Resolution precedence: URL query > stored user override > browser locale > fallback
+  assert.equal(resolveInitialLocale('en', 'zh', ['zh-CN']), 'en', 'URL query param takes priority');
+  assert.equal(resolveInitialLocale(null, 'en', ['zh-CN']), 'en', 'stored preference persists across reloads');
+  assert.equal(resolveInitialLocale(null, null, ['en-GB']), 'en', 'auto-adapts to English browser locale');
+  assert.equal(resolveInitialLocale(null, null, ['zh-CN']), 'zh', 'auto-adapts to Chinese browser locale');
+  assert.equal(resolveInitialLocale(null, null, ['fr-FR']), 'en', 'non-Chinese browser adapts to English');
+  assert.equal(resolveInitialLocale(null, null), 'zh', 'defaults cleanly when no browser language info exists');
 
   assert.equal(UI_STRINGS.zh.settingsTitle, '设置');
   assert.equal(UI_STRINGS.en.settingsTitle, 'Settings');
@@ -1156,6 +1197,186 @@ test('bilingual zh/en i18n resolves preferences and translates HUD, settings, we
     'translates WebGL2 fallback error into English',
   );
 });
+
+test('altitude-stratified 3D GLB wildlife populates distinct altitude bands, pauses cleanly, and clears alpine mountains', () => {
+  assert.equal(WILDLIFE_SPECIES.length, 4);
+  assert.ok(WILDLIFE_SPECIES.every((s) => s.modelPath.startsWith('./models/') && s.modelPath.endsWith('.glb')));
+
+  // Verify ecological altitude stratification across valleys, cloud rim, snow peaks, and high sky
+  const lowIds = getEligibleWildlifeSpecies(1000).map((s) => s.id);
+  assert.deepEqual(lowIds, ['valley_macaws']);
+
+  const cloudRimIds = getEligibleWildlifeSpecies(2800).map((s) => s.id);
+  assert.ok(cloudRimIds.includes('valley_macaws') && cloudRimIds.includes('cloud_storks'));
+  assert.ok(!cloudRimIds.includes('cloud_whale'), 'Cloud Blue Whale must NOT spawn down at 2,800m among low mountains');
+
+  const alpineIds = getEligibleWildlifeSpecies(5000).map((s) => s.id);
+  assert.ok(alpineIds.includes('cloud_storks') && alpineIds.includes('highland_flamingos'));
+  assert.ok(!alpineIds.includes('valley_macaws'), 'valley parrots should stay below 3,000m');
+  assert.ok(!alpineIds.includes('cloud_whale'), 'Cloud Blue Whale stays strictly in high sky >= 5,800m');
+
+  const upperAlpineIds = getEligibleWildlifeSpecies(6500).map((s) => s.id);
+  assert.ok(upperAlpineIds.includes('highland_flamingos') && upperAlpineIds.includes('cloud_whale'));
+
+  const highCloudIds = getEligibleWildlifeSpecies(10000).map((s) => s.id);
+  assert.deepEqual(highCloudIds, ['cloud_whale']);
+
+  // Verify Cloud Blue Whale scale is proportional (~54m long, never a 246m ground-clipping kaiju)
+  const whaleSpec = WILDLIFE_SPECIES.find((s) => s.id === 'cloud_whale')!;
+  assert.ok(
+    whaleSpec.modelScale >= 8 && whaleSpec.modelScale <= 14,
+    `Cloud Blue Whale scale should be proportional (~54m), got ${whaleSpec.modelScale}`,
+  );
+
+  // Verify live stepping spawns groups, freezes on pause, clears Everest terrain, and clears when creatures hidden
+  const hf = generateAlpineHeightfield(256, TERRAIN_SPAN_M);
+  const everest = getLandmarkById('everest')!;
+  const flight = { ...INITIAL_FLIGHT, x: everest.worldX - 1800, z: everest.worldZ, alt: 4600, yaw: Math.PI / 2 };
+  const basis = computeCameraBasis(flight.yaw, flight.pitch, flight.roll);
+
+  let state = createAltitudeWildlifeState();
+  for (let i = 0; i < 40; i++) {
+    state = stepAltitudeWildlife(
+      state,
+      flight,
+      basis,
+      0.1,
+      true,
+      false,
+      () => (i * 0.37) % 1,
+      3000,
+      (x, z) => hf.heightAt(x, z, 1.0),
+    );
+  }
+  assert.ok(state.groups.length >= 2, `expected multiple altitude-band wildlife groups, got ${state.groups.length}`);
+
+  // Pause must freeze every group's position & phase
+  const snap = state.groups[0];
+  const pausedState = stepAltitudeWildlife(state, flight, basis, 0.1, true, true, () => 0.5, 3000);
+  assert.equal(pausedState.groups[0].wx, snap.wx);
+  assert.equal(pausedState.groups[0].wy, snap.wy);
+  assert.equal(pausedState.groups[0].phase, snap.phase);
+
+  // Terrain anti-clipping guarantee on Cloud Blue Whale over Everest
+  const lowWhale = spawnWildlifeGroup(
+    'cloud_whale',
+    flight,
+    basis,
+    99,
+    () => 0.5,
+    3000,
+    (x, z) => hf.heightAt(x, z, 1.0),
+  );
+  const groundAtWhale = hf.heightAt(lowWhale.wx, lowWhale.wz, 1.0);
+  assert.ok(
+    lowWhale.wy >= Math.max(5800, groundAtWhale + 1600),
+    `Cloud Blue Whale must spawn strictly at high altitude above terrain (${lowWhale.wy.toFixed(0)}m vs ${groundAtWhale.toFixed(0)}m)`,
+  );
+
+  // Disabling creatures clears all wildlife groups immediately
+  const hidden = stepAltitudeWildlife(state, flight, basis, 0.1, false, false, () => 0.5, 0);
+  assert.equal(hidden.groups.length, 0);
+});
+
+test('world-space aircraft contrails emit expanding turbulent puffs, freeze on pause, and clear cleanly', () => {
+  const flight = { ...INITIAL_FLIGHT, x: 0, z: 0, alt: 9200, yaw: 0, pitch: 0, roll: 0 };
+  const basis = computeCameraBasis(flight.yaw, flight.pitch, flight.roll);
+  let enc = spawnRandomAircraftEncounter(flight, basis, 0, () => 0.1, true, 'airliner', 0, false);
+  enc = { ...enc, wx: 0, wy: 9200, wz: 900, yaw: Math.PI * 0.42, turnRate: 0.08 };
+
+  const sim = createContrailSimulation();
+  const count0 = stepContrailSimulation(sim, enc, 0.05, true, false);
+  assert.ok(count0 >= 30, `expected prewarmed multi-emitter contrail nodes/puffs, got ${count0}`);
+
+  // Step forward across several frames so new ribbon nodes are spliced cleanly aft of live head (never coincident!)
+  for (let s = 0; s < 8; s++) {
+    enc = { ...enc, wx: enc.wx + enc.vx * 0.05, wz: enc.wz + enc.vz * 0.05 };
+    stepContrailSimulation(sim, enc, 0.05, true, false);
+  }
+  const headDist = Math.hypot(
+    sim.ribbons[0][0].wx - sim.ribbons[0][1].wx,
+    sim.ribbons[0][0].wy - sim.ribbons[0][1].wy,
+    sim.ribbons[0][0].wz - sim.ribbons[0][1].wz,
+  );
+  assert.ok(
+    headDist > 0.5,
+    `contrail spine[0] and spine[1] must never coincide (prevents 90-deg cross twist), got ${headDist.toFixed(2)}m`,
+  );
+
+  // Continuous world-space camera-aligned ribbon packs non-empty triangle strip geometry
+  const posBuf = new Float32Array(MAX_RIBBON_VERTS * 3);
+  const sideBuf = new Float32Array(MAX_RIBBON_VERTS * 3);
+  const uvBuf = new Float32Array(MAX_RIBBON_VERTS * 2);
+  const metaBuf = new Float32Array(MAX_RIBBON_VERTS * 4);
+  const idxBuf = new Uint16Array(MAX_RIBBON_INDICES);
+  const packed = packContrailRibbonGeometry(sim, flight, basis, 1.0, posBuf, sideBuf, uvBuf, metaBuf, idxBuf);
+  assert.ok(packed.vertexCount >= 40 && packed.indexCount >= 60, `expected continuous contrail ribbon geometry, got v=${packed.vertexCount} i=${packed.indexCount}`);
+
+  // Older puffs must be wider (dispersed billowing wake) than younger puffs
+  const activePuffs = sim.puffs.filter((p) => p.active && p.age / p.lifetime > 0.08 && p.age / p.lifetime < 0.92);
+  const youngest = activePuffs.reduce((a, b) => (a.age < b.age ? a : b));
+  const oldest = activePuffs.reduce((a, b) => (a.age > b.age ? a : b));
+  const youngVis = evaluateContrailPuffVisual(youngest, flight, basis, 1.0);
+  const oldVis = evaluateContrailPuffVisual(oldest, flight, basis, 1.0);
+  assert.ok(youngVis && oldVis, 'both mid and aged contrail puffs should evaluate cleanly');
+  assert.ok(oldVis.radius > youngVis.radius, `aged contrail puff (${oldVis.radius.toFixed(1)}m) must expand wider than younger puff (${youngVis.radius.toFixed(1)}m)`);
+
+  // Pause must freeze ribbon & puff age and coordinates identically
+  const snapAge = youngest.age;
+  const snapX = youngest.wx;
+  const snapNodeX = sim.ribbons[0][1].wx;
+  stepContrailSimulation(sim, enc, 0.1, true, true);
+  assert.equal(youngest.age, snapAge);
+  assert.equal(youngest.wx, snapX);
+  assert.equal(sim.ribbons[0][1].wx, snapNodeX);
+
+  // Disabling aircraft clears all contrail ribbons & puffs immediately
+  const cleared = stepContrailSimulation(sim, enc, 0.05, false, false);
+  assert.equal(cleared, 0);
+});
+
+test('banked 16.8km Sky Kun wings and Cloud Blue Whale block camera clipping from all angles', () => {
+  const flight = { ...INITIAL_FLIGHT, x: 0, z: 0, alt: 5200, yaw: 0, pitch: 0, roll: 0 };
+  const basis = computeCameraBasis(flight.yaw, flight.pitch, flight.roll);
+
+  // 1. Banked Sky Kun barrel-roll wing must deflect camera strictly outside the rolled wing
+  const kun = {
+    ...spawnKunEncounter(flight, basis, 0, () => 0.5, true, 0),
+    wx: 0,
+    wy: 5200,
+    wz: 0,
+    yaw: 0,
+    pitch: 0,
+    bank: 0.42, // strong whale barrel-roll lifts right wingtip ~+2,500m!
+    visibilityAlpha: 1.0,
+  };
+  const cb = Math.cos(kun.bank);
+  const sb = Math.sin(kun.bank);
+  // Point directly inside right banked pectoral wing halfway along span
+  const probeLat = 3200;
+  const px = probeLat * cb;
+  const py = 5200 + probeLat * sb - 180;
+  const pz = -200;
+  const kunHit = resolveKunSolidCollision(px, py, pz, 0, 0, kun, true);
+  assert.equal(kunHit.collided, true, 'camera inside banked 16.8km Sky Kun wing must be pushed out');
+  assert.equal(kunHit.collider, 'kun');
+
+  // 2. Cloud Blue Whale (blue-whale.glb) must block camera penetration completely
+  const whale = {
+    ...spawnWildlifeGroup('cloud_whale', flight, basis, 1, () => 0.5, 0),
+    wx: 0,
+    wy: 5200,
+    wz: 0,
+    visibilityAlpha: 1.0,
+  };
+  const whaleHit = resolveWildlifeSolidCollision(10, 5200, 15, 0, 0, [whale], true);
+  assert.equal(whaleHit.collided, true, 'camera inside Cloud Blue Whale must be pushed outside solid hull');
+  assert.equal(whaleHit.collider, 'wildlife');
+  const postDist = Math.hypot(whaleHit.x, whaleHit.alt - 5200, whaleHit.z);
+  assert.ok(postDist >= 65, `expected pushback cleanly outside 54m whale hull + buffer, got ${postDist.toFixed(1)}m`);
+});
+
+
 
 
 

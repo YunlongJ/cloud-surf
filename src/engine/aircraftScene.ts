@@ -14,6 +14,18 @@ import { KunEntity, type KunRenderResult } from './kunScene';
 import type { KunEncounterState } from './kunKinematics';
 import { SnowSerpentFleet, TerrainDepthOcclusionMesh } from './serpentScene';
 import type { SerpentPose } from './serpentKinematics';
+import { AltitudeWildlifeRenderer } from './wildlifeScene';
+import type { WildlifeGroupState } from './altitudeWildlife';
+import {
+  MAX_CONTRAIL_PUFFS,
+  MAX_RIBBON_INDICES,
+  MAX_RIBBON_VERTS,
+  createContrailSimulation,
+  evaluateContrailPuffVisual,
+  packContrailRibbonGeometry,
+  stepContrailSimulation,
+  type ContrailSimulationState,
+} from './contrailSystem';
 import type { AlpineHeightfield } from './terrainHeightfield';
 import type { AircraftType, FlightState } from './types';
 
@@ -28,6 +40,8 @@ export interface AircraftRenderResult {
   edgeAngleDeg: number;
   kun: KunRenderResult;
   serpentVisible: boolean;
+  wildlifeVisible: boolean;
+  nearestWildlife: WildlifeGroupState | null;
 }
 
 interface LiveryTheme {
@@ -837,38 +851,7 @@ function createStealthTextures(maxAniso: number): {
   return { map, bumpMap };
 }
 
-function createContrailTexture(): THREE.CanvasTexture {
-  const w = 128;
-  const h = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-
-  const img = ctx.createImageData(w, h);
-  const data = img.data;
-  for (let y = 0; y < h; y++) {
-    const v = y / (h - 1); // 0 = rear diffuse fade, 1 = engine nozzle core
-    const along = Math.pow(v, 0.78) * smoothstep(1.0, 0.92, v);
-    const halfWidth = 0.14 + (1 - v) * 0.36;
-    for (let x = 0; x < w; x++) {
-      const u = Math.abs(x / (w - 1) - 0.5);
-      const radial = Math.exp(-Math.pow(u / Math.max(halfWidth, 0.05), 2) * 2.5);
-      const puff = 0.84 + 0.16 * Math.sin(v * 42.0 + u * 12.0) * Math.cos(v * 17.0);
-      const alpha = clamp(along * radial * puff, 0, 1);
-      const idx = (y * w + x) * 4;
-      data[idx + 0] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = Math.round(alpha * 255);
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
+// Legacy rigid contrail texture removed — replaced by dynamic world-space GLSL volumetric contrail puffs in contrailSystem.ts!
 
 function createLightHaloTexture(): THREE.CanvasTexture {
   const size = 128;
@@ -898,7 +881,7 @@ interface AircraftRig {
   strobeMats: THREE.SpriteMaterial[];
   beaconMats: THREE.SpriteMaterial[];
   landingMats: THREE.SpriteMaterial[];
-  afterburnerMats: THREE.MeshBasicMaterial[];
+  afterburnerMats: THREE.ShaderMaterial[];
 }
 
 /**
@@ -925,7 +908,26 @@ export class AircraftOverlayRenderer {
   // Shared materials & textures
   private airlinerLiveries: LiveryTextureSet[] = [];
   private bizjetLiveries: LiveryTextureSet[] = [];
-  private contrailMat: THREE.MeshBasicMaterial;
+  private contrailSim: ContrailSimulationState;
+  private contrailRibbonGeo: THREE.BufferGeometry;
+  private contrailRibbonMesh: THREE.Mesh;
+  private contrailRibbonMat: THREE.ShaderMaterial;
+  private contrailRibbonPosAttr: THREE.BufferAttribute;
+  private contrailRibbonSideAttr: THREE.BufferAttribute;
+  private contrailRibbonUvAttr: THREE.BufferAttribute;
+  private contrailRibbonMetaAttr: THREE.BufferAttribute;
+  private contrailRibbonIndexAttr: THREE.BufferAttribute;
+  private contrailMesh: THREE.InstancedMesh;
+  private contrailMat: THREE.ShaderMaterial;
+  private contrailCenterAttr: THREE.InstancedBufferAttribute;
+  private contrailMetaAttr: THREE.InstancedBufferAttribute;
+  private contrailSeedAttr: THREE.InstancedBufferAttribute;
+  private contrailUniforms: {
+    uSunDirView: { value: THREE.Vector3 };
+    uLitColor: { value: THREE.Color };
+    uShadowColor: { value: THREE.Color };
+    uTime: { value: number };
+  };
   private haloTex: THREE.CanvasTexture;
   private wingMat: THREE.MeshPhysicalMaterial;
   private chromeMat: THREE.MeshStandardMaterial;
@@ -940,9 +942,10 @@ export class AircraftOverlayRenderer {
   private rigs: Record<AircraftType, AircraftRig>;
   private activeRigType: AircraftType | null = null;
   private activeLiveryKey = '';
-  // Colossal 1,680m Ancient Sky Kun + High-Altitude Snow-Mountain White Serpents + Hardware Terrain Depth Occlusion
+  // Colossal 16.8km Ancient Sky Kun + Everest White Serpent + Altitude GLB Wildlife + Terrain Depth Occlusion
   private kun: KunEntity;
   private serpents: SnowSerpentFleet;
+  private wildlife: AltitudeWildlifeRenderer;
   private terrainDepthMask: TerrainDepthOcclusionMesh;
 
   // Disposables
@@ -978,8 +981,8 @@ export class AircraftOverlayRenderer {
     this.fog = new THREE.Fog(0xbfd4ea, 850, 3200);
     this.scene.fog = this.fog;
 
-    // Far plane 65,000m (near 4.0m for rock-solid Z precision) synced with tightened 45 deg natural lens
-    this.camera = new THREE.PerspectiveCamera(45, 16 / 9, 4.0, 65000);
+    // Far plane 95,000m (near 4.0m for rock-solid Z precision) accommodates the 16.8km Sky Kun & alpine horizon
+    this.camera = new THREE.PerspectiveCamera(45, 16 / 9, 4.0, 95000);
     this.camera.position.set(0, 0, 0);
     this.camera.quaternion.identity();
 
@@ -1019,14 +1022,12 @@ export class AircraftOverlayRenderer {
 
     const wingTex = createWingTextures(maxAniso);
     const stealthTex = createStealthTextures(maxAniso);
-    const contrailTex = createContrailTexture();
     this.haloTex = createLightHaloTexture();
     this.textures.push(
       wingTex.map,
       wingTex.bumpMap,
       stealthTex.map,
       stealthTex.bumpMap,
-      contrailTex,
       this.haloTex,
     );
 
@@ -1104,16 +1105,294 @@ export class AircraftOverlayRenderer {
       }),
     );
 
+    // World-space volumetric billowing contrail & wingtip vortex puff system (replaces rigid stick ribbons!)
+    this.contrailSim = createContrailSimulation();
+    this.contrailUniforms = {
+      uSunDirView: { value: new THREE.Vector3(0.4, 0.6, -0.6) },
+      uLitColor: { value: new THREE.Color(0xffffff) },
+      uShadowColor: { value: new THREE.Color(0x9ab4d4) },
+      uTime: { value: 0 },
+    };
+
+    const puffGeo = this.trackGeo(new THREE.PlaneGeometry(2, 2));
+    this.contrailCenterAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_CONTRAIL_PUFFS * 3),
+      3,
+    );
+    this.contrailCenterAttr.setUsage(THREE.DynamicDrawUsage);
+    this.contrailMetaAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_CONTRAIL_PUFFS * 4),
+      4,
+    );
+    this.contrailMetaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.contrailSeedAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_CONTRAIL_PUFFS),
+      1,
+    );
+    this.contrailSeedAttr.setUsage(THREE.DynamicDrawUsage);
+    puffGeo.setAttribute('aCenter', this.contrailCenterAttr);
+    puffGeo.setAttribute('aMeta', this.contrailMetaAttr);
+    puffGeo.setAttribute('aSeed', this.contrailSeedAttr);
+
     this.contrailMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        map: contrailTex,
+      new THREE.ShaderMaterial({
+        uniforms: this.contrailUniforms,
         transparent: true,
-        opacity: 0.62,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        depthTest: true,
+        premultipliedAlpha: true,
+        vertexShader: `
+          attribute vec3 aCenter;
+          attribute vec4 aMeta; // x=radius, y=alpha, z=life01, w=spin
+          attribute float aSeed;
+          varying vec2 vUvLocal;
+          varying vec3 vMeta; // x=alpha, y=life01, z=seed
+          varying vec3 vViewPos;
+          void main() {
+            float rad = aMeta.x;
+            float sp = aMeta.w;
+            float cs = cos(sp);
+            float sn = sin(sp);
+            vec2 corner = position.xy;
+            vec2 rot = vec2(corner.x * cs - corner.y * sn, corner.x * sn + corner.y * cs);
+            vec3 mvPos = aCenter + vec3(rot * rad, 0.0);
+            vUvLocal = corner;
+            vMeta = vec3(aMeta.y, aMeta.z, aSeed);
+            vViewPos = mvPos;
+            gl_Position = projectionMatrix * vec4(mvPos, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uSunDirView;
+          uniform vec3 uLitColor;
+          uniform vec3 uShadowColor;
+          uniform float uTime;
+          varying vec2 vUvLocal;
+          varying vec3 vMeta;
+          varying vec3 vViewPos;
+
+          float hash21(vec2 p) {
+            p = fract(p * vec2(127.1, 311.7));
+            p += dot(p, p + 34.53);
+            return fract(p.x * p.y);
+          }
+
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = hash21(i);
+            float b = hash21(i + vec2(1.0, 0.0));
+            float c = hash21(i + vec2(0.0, 1.0));
+            float d = hash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }
+
+          float fbm(vec2 p) {
+            float v = 0.0;
+            float amp = 0.54;
+            mat2 m = mat2(0.80, -0.60, 0.60, 0.80);
+            for (int i = 0; i < 4; i++) {
+              v += amp * vnoise(p);
+              p = m * p * 2.06 + vec2(1.7, 3.1);
+              amp *= 0.5;
+            }
+            return v;
+          }
+
+          void main() {
+            float alphaIn = vMeta.x;
+            float life01 = vMeta.y;
+            float seed = vMeta.z;
+            if (alphaIn <= 0.002) discard;
+
+            float r = length(vUvLocal);
+            if (r >= 1.0) discard;
+
+            // Domain-warped 4-octave cumulus/cirrus puff turbulence that billows & shreds into lacy ice wisps
+            vec2 baseP = vUvLocal * (1.85 + life01 * 1.15) + vec2(seed * 17.3, seed * 29.1 + uTime * 0.03);
+            float w = fbm(baseP);
+            float n = fbm(baseP * 1.65 + vec2(w * 1.15 - uTime * 0.04, w * 0.85));
+            float turb = mix(w, n, 0.55);
+
+            // Soft irregular cloud silhouette (no hard circular edge!)
+            float rWarped = r + (turb - 0.5) * mix(0.28, 0.52, life01);
+            float radial = smoothstep(1.0, 0.06, rWarped);
+            radial = pow(radial, 1.45 + life01 * 0.65);
+            float erodeLow = mix(0.20, 0.46, life01);
+            float puffMask = smoothstep(erodeLow, 0.88, turb * 0.72 + radial * 0.56) * radial;
+
+            float finalAlpha = clamp(puffMask * alphaIn, 0.0, 0.86);
+            if (finalAlpha <= 0.003) discard;
+
+            // Volumetric 3D puff normal lighting: warm sunlit crown, sky-blue shadowed core & silver-lining forward scatter
+            float nz = sqrt(max(1.0 - dot(vUvLocal, vUvLocal), 0.02));
+            vec3 nrm = normalize(vec3(vUvLocal.x * 0.78 + (turb - 0.5) * 0.4, vUvLocal.y * 0.78 + (n - 0.5) * 0.4, nz));
+            vec3 sunDir = normalize(uSunDirView);
+            float ndl = dot(nrm, sunDir) * 0.5 + 0.5;
+            vec3 viewDir = normalize(-vViewPos);
+            float forwardScat = pow(max(dot(-viewDir, sunDir), 0.0), 4.0) * 0.34;
+            float litFactor = clamp(ndl * 0.74 + turb * 0.24 + forwardScat, 0.0, 1.0);
+            vec3 col = mix(uShadowColor, uLitColor, litFactor);
+
+            // Premultiplied alpha output matching WebGLRenderer(premultipliedAlpha: true)
+            gl_FragColor = vec4(col * finalAlpha, finalAlpha);
+          }
+        `,
       }),
     );
+
+    // Primary Continuous World-Space Camera-Aligned Volumetric Contrail Ribbons
+    // Curves dynamically behind turning aircraft, widens naturally, and shreds via domain-warped FBM!
+    this.contrailRibbonGeo = this.trackGeo(new THREE.BufferGeometry());
+    this.contrailRibbonPosAttr = new THREE.BufferAttribute(new Float32Array(MAX_RIBBON_VERTS * 3), 3);
+    this.contrailRibbonPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.contrailRibbonSideAttr = new THREE.BufferAttribute(new Float32Array(MAX_RIBBON_VERTS * 3), 3);
+    this.contrailRibbonSideAttr.setUsage(THREE.DynamicDrawUsage);
+    this.contrailRibbonUvAttr = new THREE.BufferAttribute(new Float32Array(MAX_RIBBON_VERTS * 2), 2);
+    this.contrailRibbonUvAttr.setUsage(THREE.DynamicDrawUsage);
+    this.contrailRibbonMetaAttr = new THREE.BufferAttribute(new Float32Array(MAX_RIBBON_VERTS * 4), 4);
+    this.contrailRibbonMetaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.contrailRibbonIndexAttr = new THREE.BufferAttribute(new Uint16Array(MAX_RIBBON_INDICES), 1);
+    this.contrailRibbonIndexAttr.setUsage(THREE.DynamicDrawUsage);
+    this.contrailRibbonGeo.setAttribute('position', this.contrailRibbonPosAttr);
+    this.contrailRibbonGeo.setAttribute('aSideView', this.contrailRibbonSideAttr);
+    this.contrailRibbonGeo.setAttribute('aTrailUv', this.contrailRibbonUvAttr);
+    this.contrailRibbonGeo.setAttribute('aMeta', this.contrailRibbonMetaAttr);
+    this.contrailRibbonGeo.setIndex(this.contrailRibbonIndexAttr);
+    this.contrailRibbonGeo.setDrawRange(0, 0);
+
+    this.contrailRibbonMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        uniforms: this.contrailUniforms,
+        transparent: true,
+        depthWrite: false,
+        depthTest: true,
+        side: THREE.DoubleSide,
+        premultipliedAlpha: true,
+        vertexShader: `
+          attribute vec3 aSideView;
+          attribute vec2 aTrailUv; // x=arcDistM (world-locked), y=cross (-1..+1)
+          attribute vec4 aMeta;    // x=alpha, y=life01, z=seed, w=isWingtip
+          varying vec2 vTrailUv;
+          varying vec4 vMeta;
+          varying vec3 vViewPos;
+          varying vec3 vSideView;
+          void main() {
+            vTrailUv = aTrailUv;
+            vMeta = aMeta;
+            vViewPos = position;
+            vSideView = aSideView;
+            gl_Position = projectionMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uSunDirView;
+          uniform vec3 uLitColor;
+          uniform vec3 uShadowColor;
+          uniform float uTime;
+          varying vec2 vTrailUv;
+          varying vec4 vMeta;
+          varying vec3 vViewPos;
+          varying vec3 vSideView;
+
+          float hash21(vec2 p) {
+            p = fract(p * vec2(127.1, 311.7));
+            p += dot(p, p + 34.53);
+            return fract(p.x * p.y);
+          }
+
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = hash21(i);
+            float b = hash21(i + vec2(1.0, 0.0));
+            float c = hash21(i + vec2(0.0, 1.0));
+            float d = hash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }
+
+          float fbm(vec2 p) {
+            float v = 0.0;
+            float amp = 0.54;
+            mat2 m = mat2(0.80, -0.60, 0.60, 0.80);
+            for (int i = 0; i < 4; i++) {
+              v += amp * vnoise(p);
+              p = m * p * 2.04 + vec2(1.7, 3.1);
+              amp *= 0.5;
+            }
+            return v;
+          }
+
+          void main() {
+            float alphaIn = vMeta.x;
+            float life01 = vMeta.y;
+            float seed = vMeta.z;
+            float isWingtip = vMeta.w;
+            if (alphaIn <= 0.002) discard;
+
+            float arc = vTrailUv.x;
+            float crossV = vTrailUv.y; // -1..+1 across ribbon
+
+            // World-air-mass-locked FBM turbulence so billowing clouds stay anchored in the sky
+            float freqAlong = mix(0.026, 0.012, life01) * mix(1.0, 1.75, isWingtip);
+            vec2 flowUv = vec2(arc * freqAlong + seed * 37.0, crossV * (1.25 + life01 * 1.1) + seed * 19.0);
+            float warpA = fbm(flowUv + vec2(0.0, uTime * 0.025));
+            float warpB = fbm(flowUv * 2.2 + vec2(warpA * 1.55 - uTime * 0.05, warpA * 0.95));
+
+            // Fine turbulent vortex filaments near nucleation onset
+            float shearStreak = vnoise(vec2(arc * 0.085 + seed * 11.0, crossV * 3.4 + warpA * 1.8));
+            float turb = mix(warpB, shearStreak, (1.0 - life01) * 0.30);
+
+            // Strongly warped organic edge silhouette so the ribbon NEVER looks like a straight geometric line or bar!
+            float edgeWarp = (warpA - 0.5) * mix(0.36, 1.05, life01);
+            float distCross = abs(crossV + edgeWarp);
+            float coreProfile = smoothstep(0.98, 0.04, distCross);
+            coreProfile = pow(coreProfile, mix(1.75, 1.25, life01));
+
+            // Feathery cirrus breakup intensifies naturally downstream
+            float erodeFloor = mix(0.14, 0.48, life01);
+            float wispMask = smoothstep(erodeFloor, 0.88, turb * 0.72 + coreProfile * 0.68);
+            float density = coreProfile * mix(0.68 + 0.32 * turb, wispMask, smoothstep(0.02, 0.55, life01));
+
+            // Wingtip vortices stay gossamer-thin and translucent
+            density *= mix(1.0, 0.72 * pow(coreProfile, 0.6), isWingtip);
+
+            float finalAlpha = clamp(density * alphaIn, 0.0, 0.82);
+            if (finalAlpha <= 0.003) discard;
+
+            // Cylindrical + turbulent 3D volumetric normal for sunlit crest vs sky-blue shadow core
+            vec3 viewDir = normalize(-vViewPos);
+            vec3 sideN = normalize(vSideView);
+            float nz = sqrt(max(1.0 - clamp(crossV * crossV, 0.0, 1.0), 0.02));
+            vec3 cylNrm = normalize(sideN * (crossV * 0.85) + viewDir * nz + sideN * (turb - 0.5) * 0.45);
+            vec3 sunDir = normalize(uSunDirView);
+
+            float ndl = dot(cylNrm, sunDir) * 0.5 + 0.5;
+            float forwardScat = pow(max(dot(-viewDir, sunDir), 0.0), 4.0) * 0.34;
+            float brightCore = (1.0 - life01) * coreProfile * 0.12;
+            float litFactor = clamp(ndl * 0.70 + turb * 0.24 + forwardScat + brightCore, 0.0, 1.0);
+            vec3 col = mix(uShadowColor, uLitColor, litFactor);
+
+            // Premultiplied alpha output matching WebGLRenderer(premultipliedAlpha: true)
+            gl_FragColor = vec4(col * finalAlpha, finalAlpha);
+          }
+        `,
+      }),
+    );
+
+    this.contrailRibbonMesh = new THREE.Mesh(this.contrailRibbonGeo, this.contrailRibbonMat);
+    this.contrailRibbonMesh.frustumCulled = false;
+    this.contrailRibbonMesh.visible = false;
+    this.contrailRibbonMesh.renderOrder = 2;
+    this.scene.add(this.contrailRibbonMesh);
+
+    this.contrailMesh = new THREE.InstancedMesh(puffGeo, this.contrailMat, MAX_CONTRAIL_PUFFS);
+    this.contrailMesh.frustumCulled = false;
+    this.contrailMesh.count = 0;
+    this.contrailMesh.renderOrder = 2;
+    this.scene.add(this.contrailMesh);
 
     this.aircraftAnchor = new THREE.Group();
     this.scene.add(this.aircraftAnchor);
@@ -1137,6 +1416,9 @@ export class AircraftOverlayRenderer {
 
     this.serpents = new SnowSerpentFleet();
     this.scene.add(this.serpents.root);
+
+    this.wildlife = new AltitudeWildlifeRenderer(maxAniso);
+    this.scene.add(this.wildlife.root);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -1147,25 +1429,6 @@ export class AircraftOverlayRenderer {
   private trackMat<T extends THREE.Material>(m: T): T {
     this.materials.push(m);
     return m;
-  }
-
-  /** Crossed volumetric contrail ribbons streaming 100-220m behind each engine */
-  private createContrailRibbon(length: number, width: number): THREE.Mesh {
-    const g1 = new THREE.PlaneGeometry(width, length);
-    g1.rotateX(-Math.PI / 2);
-    g1.translate(0, 0, length * 0.5);
-
-    const g2 = new THREE.PlaneGeometry(width, length);
-    g2.rotateZ(Math.PI / 2);
-    g2.rotateX(-Math.PI / 2);
-    g2.translate(0, 0, length * 0.5);
-
-    const mesh = new THREE.Mesh(this.trackGeo(g1), this.contrailMat);
-    const cross = new THREE.Mesh(this.trackGeo(g2), this.contrailMat);
-    mesh.add(cross);
-    mesh.renderOrder = 2;
-    cross.renderOrder = 2;
-    return mesh;
   }
 
   /**
@@ -1499,15 +1762,7 @@ export class AircraftOverlayRenderer {
       root.add(enginePod);
       fanDisks.push(fanDisk);
 
-      // Long billowing twin 220m engine condensation contrails
-      const contrail = this.createContrailRibbon(220, 6.4);
-      contrail.position.set(side * 10.2, -2.52, -1.5);
-      root.add(contrail);
-
-      // Subtle wingtip aerodynamic vortex wisps
-      const tipWisp = this.createContrailRibbon(75, 1.45);
-      tipWisp.position.set(side * 30.7, 6.1, 13.0);
-      root.add(tipWisp);
+      // Engine contrails & wingtip vortices are emitted dynamically in world space via contrailSystem.ts!
 
       // Aviation Wingtip Navigation Lights (Port Red / Starboard Green) + Double-Flash White Strobes + Wing-Root Landing Lights
       this.addAviationLight(
@@ -1696,10 +1951,7 @@ export class AircraftOverlayRenderer {
       root.add(pod);
       fanDisks.push(fanDisk);
 
-      // Long twin 165m executive contrails
-      const contrail = this.createContrailRibbon(165, 3.8);
-      contrail.position.set(side * 2.48, 0.42, 12.2);
-      root.add(contrail);
+      // Executive engine contrails & wingtip vortices emitted dynamically in world space via contrailSystem.ts!
 
       this.addAviationLight(root, [side * 15.35, 1.05, 4.8], side === -1 ? 0xff2b2b : 0x22ff66, 2.4, 0.95);
       strobeMats.push(this.addAviationLight(root, [side * 15.95, 3.45, 7.1], 0xffffff, 4.2, 0.25));
@@ -1755,7 +2007,7 @@ export class AircraftOverlayRenderer {
     const root = new THREE.Group();
     const strobeMats: THREE.SpriteMaterial[] = [];
     const beaconMats: THREE.SpriteMaterial[] = [];
-    const afterburnerMats: THREE.MeshBasicMaterial[] = [];
+    const afterburnerMats: THREE.ShaderMaterial[] = [];
 
     // Custom chined 5th-gen blended stealth fuselage
     root.add(new THREE.Mesh(this.trackGeo(createChinedStealthFuselage()), this.stealthMat));
@@ -1840,42 +2092,64 @@ export class AircraftOverlayRenderer {
       nozOuter.position.set(side * 0.82, 0.02, 8.65);
       root.add(nozOuter);
 
+      // Soft Volumetric Mach-Diamond Afterburner Plasma Plume (Fresnel-feathered, animated shock diamonds, zero rigid cone spike!)
       const abOuterMat = this.trackMat(
-        new THREE.MeshBasicMaterial({
-          color: 0xff9238,
+        new THREE.ShaderMaterial({
+          uniforms: {
+            uTime: this.contrailUniforms.uTime,
+            uOpacity: { value: 0.78 },
+          },
           transparent: true,
-          opacity: 0.8,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
+          side: THREE.FrontSide,
+          vertexShader: `
+            varying vec2 vUv;
+            varying vec3 vNormalView;
+            varying vec3 vViewDir;
+            void main() {
+              vUv = uv;
+              vec4 mv = modelViewMatrix * vec4(position, 1.0);
+              vNormalView = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mv.xyz);
+              gl_Position = projectionMatrix * mv;
+            }
+          `,
+          fragmentShader: `
+            uniform float uTime;
+            uniform float uOpacity;
+            varying vec2 vUv;
+            varying vec3 vNormalView;
+            varying vec3 vViewDir;
+            void main() {
+              // vUv.y: 1.0 at nozzle exit -> 0.0 at aft tip
+              float axial = clamp(1.0 - vUv.y, 0.0, 1.0);
+              float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.65);
+              float flicker = 0.88 + 0.12 * sin(uTime * 54.0 + axial * 18.0);
+              float shockWave = pow(max(0.0, sin(axial * 19.0 - uTime * 28.0)), 3.0) * (1.0 - axial * 0.75);
+              float fadeTail = pow(1.0 - smoothstep(0.06, 1.0, axial), 1.65);
+              float fadeNozzle = smoothstep(0.0, 0.08, axial);
+
+              vec3 blueCore = vec3(0.55, 0.82, 1.0);
+              vec3 amberFlame = vec3(1.0, 0.56, 0.22);
+              vec3 col = mix(blueCore, amberFlame, smoothstep(0.12, 0.72, axial));
+              col += vec3(0.85, 0.94, 1.0) * shockWave * 0.55;
+
+              float alpha = fresnel * fadeTail * fadeNozzle * flicker * uOpacity * (0.68 + shockWave * 0.45);
+              if (alpha <= 0.005) discard;
+              gl_FragColor = vec4(col * alpha, alpha);
+            }
+          `,
         }),
       );
-      const abOuterGeo = this.trackGeo(new THREE.ConeGeometry(0.42, 4.2, 14));
+      const abOuterGeo = this.trackGeo(new THREE.CylinderGeometry(0.12, 0.40, 4.6, 18, 1, true));
       abOuterGeo.rotateX(Math.PI / 2);
       const abOuter = new THREE.Mesh(abOuterGeo, abOuterMat);
-      abOuter.position.set(side * 0.82, 0.02, 11.4);
+      abOuter.position.set(side * 0.82, 0.02, 11.7);
       root.add(abOuter);
       afterburnerMats.push(abOuterMat);
 
-      const abCoreMat = this.trackMat(
-        new THREE.MeshBasicMaterial({
-          color: 0x99d6ff,
-          transparent: true,
-          opacity: 0.9,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      const abCoreGeo = this.trackGeo(new THREE.ConeGeometry(0.24, 2.4, 12));
-      abCoreGeo.rotateX(Math.PI / 2);
-      const abCore = new THREE.Mesh(abCoreGeo, abCoreMat);
-      abCore.position.set(side * 0.82, 0.02, 10.5);
-      root.add(abCore);
-      afterburnerMats.push(abCoreMat);
-
-      // Crisp aerodynamic wingtip condensation vapor ribbons (115m long!)
-      const vortex = this.createContrailRibbon(115, 1.65);
-      vortex.position.set(side * 7.2, -0.04, 4.2);
-      root.add(vortex);
+      // High-G wingtip condensation vortices & nozzle plumes emitted dynamically in world space via contrailSystem.ts!
 
       this.addAviationLight(root, [side * 7.2, 0.04, 3.0], side === -1 ? 0xff2b2b : 0x22ff66, 2.0, 0.9);
       strobeMats.push(this.addAviationLight(root, [side * 2.68, 3.28, 8.6], 0xffffff, 3.2, 0.22));
@@ -1949,6 +2223,10 @@ export class AircraftOverlayRenderer {
     return this.kun.getEncounter();
   }
 
+  public getWildlifeGroups(): WildlifeGroupState[] {
+    return this.wildlife.getState().groups;
+  }
+
   /** Immediately spawn an airspace-eligible independent-airway encounter approaching ahead of the user */
   public triggerRandomEncounter(
     flight: FlightState,
@@ -1982,9 +2260,14 @@ export class AircraftOverlayRenderer {
     this.aircraftAnchor.visible = false;
   }
 
-  /** Immediately summon the colossal 1,050m Ancient Sky Kun emerging across the forward cloud sea at any altitude */
-  public triggerKunSighting(flight: FlightState, basis: CameraBasis, localTerrainM = 0) {
-    this.kun.triggerImmediateSighting(flight, basis, localTerrainM);
+  /** Immediately summon the colossal 16.8km Ancient Sky Kun sailing high above the clouds & peaks */
+  public triggerKunSighting(
+    flight: FlightState,
+    basis: CameraBasis,
+    localTerrainM = 0,
+    terrainHeightAt?: (x: number, z: number) => number,
+  ) {
+    this.kun.triggerImmediateSighting(flight, basis, localTerrainM, terrainHeightAt);
   }
 
   public render(
@@ -2029,6 +2312,8 @@ export class AircraftOverlayRenderer {
       edgeAngleDeg: 0,
       kun: emptyKun,
       serpentVisible: false,
+      wildlifeVisible: false,
+      nearestWildlife: null,
     };
 
     // Render 3D sky entities at exact 1:1 WebGL2 framebuffer resolution for seamless volumetric cloud occlusion & distance blur
@@ -2042,8 +2327,12 @@ export class AircraftOverlayRenderer {
 
     if (!aircraftEnabled && !kunEnabled) {
       this.aircraftAnchor.visible = false;
+      this.contrailRibbonMesh.visible = false;
+      this.contrailMesh.visible = false;
+      this.contrailMesh.count = 0;
       this.kun.root.visible = false;
       this.serpents.root.visible = false;
+      this.wildlife.root.visible = false;
       this.terrainDepthMask.mesh.visible = false;
       this.renderer.clear();
       return empty;
@@ -2073,7 +2362,7 @@ export class AircraftOverlayRenderer {
       terrainHeightAt,
     );
 
-    // 1B. Update High-Altitude Snow-Mountain White Serpents (strictly respects kunEnabled / "隐藏生物" toggle)
+    // 1B. Update High-Altitude Snow-Mountain White Serpent (strictly respects kunEnabled / "隐藏生物" toggle)
     const serpentVisible =
       kunEnabled && terrainEnabled && serpentPoses.length > 0
         ? this.serpents.update(
@@ -2087,6 +2376,18 @@ export class AircraftOverlayRenderer {
             this.elapsed,
           )
         : ((this.serpents.root.visible = false), false);
+
+    // 1C. Update Altitude-Stratified High-Precision GLB Wildlife (Parrot, Stork, Flamingo flocks + Cloud Blue Whale)
+    const wildlifeRes = this.wildlife.update(
+      dt,
+      flight,
+      basis,
+      tan,
+      kunEnabled,
+      paused,
+      localTerrainM,
+      terrainHeightAt,
+    );
 
     // 2. Step & prepare 1:1 Independent-Airway Aircraft (strictly altitude & airspace regulated)
     let aircraftActive = false;
@@ -2164,7 +2465,8 @@ export class AircraftOverlayRenderer {
             lm.opacity = landingBoost * this.encounter.visibilityAlpha;
           }
           for (const ab of activeRig.afterburnerMats) {
-            ab.opacity = (0.64 + 0.28 * Math.sin(this.elapsed * 36.0)) * this.encounter.visibilityAlpha;
+            ab.uniforms.uOpacity.value =
+              (0.68 + 0.24 * Math.sin(this.elapsed * 36.0)) * this.encounter.visibilityAlpha;
           }
         } else {
           this.aircraftAnchor.visible = false;
@@ -2176,7 +2478,66 @@ export class AircraftOverlayRenderer {
       this.aircraftAnchor.visible = false;
     }
 
-    if (!aircraftVisible && !kunRes.visible && !serpentVisible) {
+    // 2A. Step & pack continuous world-space volumetric contrail ribbons + overlapping billowing wake puffs
+    stepContrailSimulation(this.contrailSim, this.encounter, dt, aircraftEnabled, paused);
+    const trailGlobalAlpha =
+      (cel.night > 0.5 ? 0.36 : clamp(0.88 - belowDeck * 0.24, 0.38, 0.90)) *
+      this.encounter.visibilityAlpha;
+    let contrailRibbonIdxCount = 0;
+    let contrailPuffCount = 0;
+    if (aircraftEnabled && this.encounter.active && trailGlobalAlpha > 0.01) {
+      const packed = packContrailRibbonGeometry(
+        this.contrailSim,
+        flight,
+        basis,
+        trailGlobalAlpha,
+        this.contrailRibbonPosAttr.array as Float32Array,
+        this.contrailRibbonSideAttr.array as Float32Array,
+        this.contrailRibbonUvAttr.array as Float32Array,
+        this.contrailRibbonMetaAttr.array as Float32Array,
+        this.contrailRibbonIndexAttr.array as Uint16Array,
+      );
+      contrailRibbonIdxCount = packed.indexCount;
+      if (contrailRibbonIdxCount > 0) {
+        this.contrailRibbonPosAttr.needsUpdate = true;
+        this.contrailRibbonSideAttr.needsUpdate = true;
+        this.contrailRibbonUvAttr.needsUpdate = true;
+        this.contrailRibbonMetaAttr.needsUpdate = true;
+        this.contrailRibbonIndexAttr.needsUpdate = true;
+        this.contrailRibbonGeo.setDrawRange(0, contrailRibbonIdxCount);
+      }
+
+      const cArr = this.contrailCenterAttr.array as Float32Array;
+      const mArr = this.contrailMetaAttr.array as Float32Array;
+      const sArr = this.contrailSeedAttr.array as Float32Array;
+      const puffs = this.contrailSim.puffs;
+      for (let i = 0; i < puffs.length; i++) {
+        const vis = evaluateContrailPuffVisual(puffs[i], flight, basis, trailGlobalAlpha);
+        if (!vis) continue;
+        const c3 = contrailPuffCount * 3;
+        const m4 = contrailPuffCount * 4;
+        cArr[c3 + 0] = vis.viewPos[0];
+        cArr[c3 + 1] = vis.viewPos[1];
+        cArr[c3 + 2] = vis.viewPos[2];
+        mArr[m4 + 0] = vis.radius;
+        mArr[m4 + 1] = vis.alpha;
+        mArr[m4 + 2] = vis.life01;
+        mArr[m4 + 3] = vis.spin;
+        sArr[contrailPuffCount] = vis.seed;
+        contrailPuffCount++;
+      }
+      if (contrailPuffCount > 0) {
+        this.contrailCenterAttr.needsUpdate = true;
+        this.contrailMetaAttr.needsUpdate = true;
+        this.contrailSeedAttr.needsUpdate = true;
+      }
+    }
+    this.contrailRibbonMesh.visible = contrailRibbonIdxCount > 0;
+    this.contrailMesh.count = contrailPuffCount;
+    this.contrailMesh.visible = contrailPuffCount > 0;
+
+    const anyContrailVisible = contrailRibbonIdxCount > 0 || contrailPuffCount > 0;
+    if (!aircraftVisible && !anyContrailVisible && !kunRes.visible && !serpentVisible && !wildlifeRes.visible) {
       this.terrainDepthMask.mesh.visible = false;
       this.renderer.clear();
       return {
@@ -2190,6 +2551,8 @@ export class AircraftOverlayRenderer {
         edgeAngleDeg: aircraftEdgeAngleDeg,
         kun: kunRes,
         serpentVisible: false,
+        wildlifeVisible: false,
+        nearestWildlife: null,
       };
     }
 
@@ -2229,9 +2592,9 @@ export class AircraftOverlayRenderer {
       this.hemiLight.intensity = 0.92;
       _rimColor.setRGB(0.58, 0.76, 1.0);
       this.rimLight.intensity = 0.85;
-      _trailColor.setRGB(0.52, 0.64, 0.84);
+      _trailColor.setRGB(0.56, 0.68, 0.88);
       _fogColor.setRGB(0.09, 0.13, 0.22);
-      this.contrailMat.opacity = 0.24 * this.encounter.visibilityAlpha;
+      this.contrailUniforms.uShadowColor.value.setRGB(0.18, 0.24, 0.38);
     } else {
       _sunColor.setRGB(1.0, 0.72 + sunHigh * 0.26, 0.44 + sunHigh * 0.54);
       this.sunLight.intensity = (2.25 + sunsetWarmth * 0.95) * overcastAtten;
@@ -2248,13 +2611,17 @@ export class AircraftOverlayRenderer {
       this.hemiLight.intensity = 1.06 + (1 - overcastAtten) * 0.36;
       _rimColor.setRGB(1.0, 0.66 + sunHigh * 0.28, 0.38 + sunHigh * 0.42);
       this.rimLight.intensity = (0.95 + sunsetWarmth * 1.05) * overcastAtten;
-      _trailColor.setRGB(1.0, 0.84 + sunHigh * 0.16, 0.72 + sunHigh * 0.28);
+      _trailColor.setRGB(1.0, 0.86 + sunHigh * 0.14, 0.74 + sunHigh * 0.26);
       _fogColor.setRGB(
         (0.68 + sunsetWarmth * 0.26) * (0.72 + 0.28 * overcastAtten),
         (0.75 - sunsetWarmth * 0.08) * (0.74 + 0.26 * overcastAtten),
         (0.86 - sunsetWarmth * 0.24) * (0.78 + 0.22 * overcastAtten),
       );
-      this.contrailMat.opacity = (0.64 - belowDeck * 0.2) * this.encounter.visibilityAlpha;
+      this.contrailUniforms.uShadowColor.value.setRGB(
+        (0.62 + sunsetWarmth * 0.16) * (0.8 + 0.2 * overcastAtten),
+        (0.71 - sunsetWarmth * 0.04) * (0.8 + 0.2 * overcastAtten),
+        (0.84 - sunsetWarmth * 0.16) * (0.82 + 0.18 * overcastAtten),
+      );
     }
 
     this.sunLight.color.copy(_sunColor);
@@ -2262,7 +2629,9 @@ export class AircraftOverlayRenderer {
     this.hemiLight.groundColor.copy(_groundColor);
     this.rimLight.color.copy(_rimColor);
     this.rimLight.position.set(-sunView[0] * 900, 480, 560);
-    this.contrailMat.color.copy(_trailColor);
+    this.contrailUniforms.uLitColor.value.copy(_trailColor);
+    this.contrailUniforms.uSunDirView.value.set(sunView[0], sunView[1], sunView[2]).normalize();
+    this.contrailUniforms.uTime.value = this.elapsed;
     this.fog.color.copy(_fogColor);
 
     if (activeRig?.fuselageMat) {
@@ -2286,7 +2655,7 @@ export class AircraftOverlayRenderer {
     return {
       active: aircraftActive,
       distanceM: aircraftDistanceM,
-      visible: aircraftVisible,
+      visible: aircraftVisible || anyContrailVisible,
       label: aircraftLabel,
       callsign: aircraftCallsign,
       screenX: aircraftScreenX,
@@ -2294,12 +2663,15 @@ export class AircraftOverlayRenderer {
       edgeAngleDeg: aircraftEdgeAngleDeg,
       kun: kunRes,
       serpentVisible,
+      wildlifeVisible: wildlifeRes.visible,
+      nearestWildlife: wildlifeRes.nearestVisibleGroup,
     };
   }
 
   public dispose() {
     this.kun.dispose();
     this.serpents.dispose();
+    this.wildlife.dispose();
     this.terrainDepthMask.dispose();
     this.envRT.dispose();
     this.textures.forEach((t) => t.dispose());

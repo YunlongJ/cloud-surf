@@ -22,6 +22,7 @@ export interface KunRenderResult {
 
 interface KunShaderUniforms {
   uSwimPhase: { value: number };
+  uBreachArch: { value: number };
   uElapsed: { value: number };
   uAerialColor: { value: THREE.Color };
   uCloudVeilColor: { value: THREE.Color };
@@ -850,6 +851,7 @@ function enhanceKunMaterial(
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSwimPhase = uniforms.uSwimPhase;
+    shader.uniforms.uBreachArch = uniforms.uBreachArch;
     shader.uniforms.uElapsed = uniforms.uElapsed;
     shader.uniforms.uAerialColor = uniforms.uAerialColor;
     shader.uniforms.uCloudVeilColor = uniforms.uCloudVeilColor;
@@ -861,6 +863,7 @@ function enhanceKunMaterial(
     shader.vertexShader =
       `
       uniform float uSwimPhase;
+      uniform float uBreachArch;
       uniform float uElapsed;
       varying float vKunViewDist;
       varying float vKunLocalY;
@@ -875,15 +878,22 @@ function enhanceKunMaterial(
       float kunZFrac = clamp((transformed.z + 510.0) / 1060.0, 0.0, 1.25);
       vKunBodyFrac = kunZFrac;
 
-      // 1. Slow titanic vertical whale-swimming wave propagating smoothly head -> tail (zero head jitter!)
-      float spineAmp = pow(clamp(kunZFrac, 0.0, 1.25), 1.65) * 44.0;
-      float spineWaveY = sin(uSwimPhase - kunZFrac * 3.15) * spineAmp;
-      float spineWaveX = cos(uSwimPhase * 0.5 - kunZFrac * 2.4) * pow(clamp(kunZFrac, 0.0, 1.2), 1.8) * 14.0;
+      // 1. Authentic Whale Dorso-Ventral (Vertical Up-Down) Traveling Spinal & Caudal-Fluke Wave:
+      // Unlike fish (side-to-side), whales drive powerfully vertically with their horizontal tail fluke!
+      float headNodY = -sin(uSwimPhase + 0.45) * 11.0 * (1.0 - smoothstep(0.0, 0.28, kunZFrac));
+      float tailWaveEnv = pow(clamp(kunZFrac, 0.0, 1.38), 1.65);
+      float spineWaveY = sin(uSwimPhase - kunZFrac * 3.85) * tailWaveEnv * 64.0 + headNodY;
+      // Subtle whale spinal arch along the breach arc (bows gracefully over the crest & dive!)
+      float bodyCenter = kunZFrac - 0.48;
+      float breachBendY = -uBreachArch * (bodyCenter * bodyCenter - 0.18) * 58.0;
+      // Minimal lateral sway (cetacean stability)
+      float spineWaveX = cos(uSwimPhase * 0.5 - kunZFrac * 2.2) * pow(clamp(kunZFrac, 0.0, 1.2), 2.1) * 4.5;
 
-      // 2. Hypnotic 10-second colossal pectoral wing-fin stroke ("翼若垂天之云")
+      // 2. Weighty Whale Pectoral Flipper Rowing Stroke (vertical lift + fore-aft hydrofoil sweepback)
       float absX = abs(transformed.x);
       float wingSpan = clamp((absX - 62.0) / 335.0, 0.0, 1.25);
-      float wingStroke = pow(wingSpan, 1.38) * 78.0 * ${wingBoost} * sin(uSwimPhase * 0.92 - wingSpan * 1.48);
+      float wingStrokeY = pow(wingSpan, 1.36) * 84.0 * ${wingBoost} * sin(uSwimPhase * 0.92 - wingSpan * 1.45);
+      float wingSweepZ = pow(wingSpan, 1.25) * 26.0 * ${wingBoost} * cos(uSwimPhase * 0.92 - wingSpan * 1.25);
 
       // 3. Delicate wind-silk ripple on translucent fin-veils & whiskers
       float veilRipple = ${isVeil} * (
@@ -891,7 +901,8 @@ function enhanceKunMaterial(
         cos(uElapsed * 1.4 + transformed.z * 0.015) * 5.5
       ) * clamp(wingSpan + max(0.0, kunZFrac - 0.85), 0.15, 1.0);
 
-      transformed.y += spineWaveY + wingStroke + veilRipple;
+      transformed.y += spineWaveY + breachBendY + wingStrokeY + veilRipple;
+      transformed.z += wingSweepZ;
       transformed.x += spineWaveX;
       vKunLocalY = transformed.y;
       `,
@@ -921,22 +932,20 @@ function enhanceKunMaterial(
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <fog_fragment>',
       `
-      // True high-altitude kilometer-scale Rayleigh/Mie aerial perspective (in linear HDR):
-      // Keeps the colossal 1km leviathan razor-sharp & monumental at 0.8-1.8km while gently veiling
-      // its distant tail and far 4-8km silhouette in majestic alpine atmosphere!
-      float aerialFactor = 1.0 - exp(-max(0.0, vKunViewDist - 680.0) * uAerialDensity);
-      aerialFactor = clamp(aerialFactor, 0.0, 0.56);
+      // High-altitude kilometer-scale Rayleigh/Mie aerial perspective calibrated for the 16.8 km Sky Kun:
+      float aerialFactor = 1.0 - exp(-max(0.0, vKunViewDist - 1350.0) * uAerialDensity);
+      aerialFactor = clamp(aerialFactor, 0.0, 0.54);
 
-      // Subtle cloud-sea immersion mist kissing only the lowest ventral belly where it parts the cloud deck
+      // Subtle cloud-sea immersion mist kissing only the lowest ventral belly where it breaches the cloud deck
       float bellyMist = smoothstep(-20.0, -110.0, vKunLocalY - uCloudDeckRelY) * 0.22;
       vec3 hazeColor = mix(uAerialColor, uCloudVeilColor, clamp(bellyMist * 1.3 + ${isCloudShroud} * 0.65, 0.0, 1.0));
 
-      gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeColor, clamp(aerialFactor + bellyMist * 0.45, 0.0, 0.62));
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeColor, clamp(aerialFactor + bellyMist * 0.45, 0.0, 0.60));
       ${options.isVeil || options.isCloudShroud ? 'gl_FragColor.a *= clamp(uVisibility, 0.0, 1.0);' : 'gl_FragColor.a = 1.0;'}
       `,
     );
   };
-  mat.customProgramCacheKey = () => `kun-megalith-v2-${isVeil}-${isCloudShroud}-${wingBoost}`;
+  mat.customProgramCacheKey = () => `kun-megalith-v3-${isVeil}-${isCloudShroud}-${wingBoost}`;
 }
 
 /**
@@ -972,10 +981,11 @@ export class KunEntity {
 
     this.uniforms = {
       uSwimPhase: { value: 0 },
+      uBreachArch: { value: 0 },
       uElapsed: { value: 0 },
       uAerialColor: { value: new THREE.Color(0x88b4dc) },
       uCloudVeilColor: { value: new THREE.Color(0xffe6cc) },
-      uAerialDensity: { value: 0.00024 },
+      uAerialDensity: { value: 0.00014 },
       uVisibility: { value: 1.0 },
       uCloudDeckRelY: { value: -45.0 },
       uSunDirView: { value: new THREE.Vector3(0.4, 0.5, -0.7) },
@@ -1454,8 +1464,13 @@ export class KunEntity {
     return this.encounter;
   }
 
-  /** Summon the colossal 1,050m Sky Kun immediately emerging across the forward cloud horizon at any altitude! */
-  public triggerImmediateSighting(flight: FlightState, basis: CameraBasis, localTerrainM = 0) {
+  /** Summon the colossal 16.8km Sky Kun immediately sailing high in the upper sky above all mountains! */
+  public triggerImmediateSighting(
+    flight: FlightState,
+    basis: CameraBasis,
+    localTerrainM = 0,
+    terrainHeightAt?: (x: number, z: number) => number,
+  ) {
     this.encounter = spawnKunEncounter(
       flight,
       basis,
@@ -1463,6 +1478,7 @@ export class KunEntity {
       Math.random,
       true,
       localTerrainM,
+      terrainHeightAt,
     );
   }
 
@@ -1545,11 +1561,12 @@ export class KunEntity {
     this.root.quaternion.setFromRotationMatrix(_kMat4);
     this.root.scale.setScalar(KUN_RENDER_SCALE);
 
-    // Sync GPU swimming wave, wing-beat, and kilometer-scale atmospheric aerial haze
+    // Sync GPU whale dorso-ventral swimming wave, breach spinal arch, and 16.8km atmospheric haze
     this.uniforms.uSwimPhase.value = this.encounter.swimPhase;
+    this.uniforms.uBreachArch.value = this.encounter.breachArch;
     this.uniforms.uElapsed.value = this.elapsed;
     this.uniforms.uVisibility.value = this.encounter.visibilityAlpha;
-    // Cloud deck mist gently rises higher around the Kun when swimming near the local cloud deck (divided by KUN_RENDER_SCALE into local coords)
+    // Cloud deck mist gently rises higher around the Kun when breaching near the local cloud deck
     const cloudTopApprox = cloudBaseM + 2100;
     this.uniforms.uCloudDeckRelY.value = clamp((cloudTopApprox - this.encounter.wy) / KUN_RENDER_SCALE, -140, 85);
 
@@ -1563,7 +1580,7 @@ export class KunEntity {
     if (cel.night > 0.5) {
       this.uniforms.uAerialColor.value.setRGB(0.04, 0.07, 0.15);
       this.uniforms.uCloudVeilColor.value.setRGB(0.10, 0.16, 0.28);
-      this.uniforms.uAerialDensity.value = 0.000032;
+      this.uniforms.uAerialDensity.value = 0.000018;
       this.hideMat.emissiveIntensity = 1.65 + 0.35 * Math.sin(this.elapsed * 1.1);
       this.veilMat.color.setRGB(0.56, 0.88, 1.0);
       this.veilMat.opacity = 0.52;
@@ -1571,7 +1588,7 @@ export class KunEntity {
       this.shroudMat.opacity = 0.22;
       this.eyeGlowMat.color.setRGB(1.0, 0.86, 0.45);
     } else {
-      // Properly calibrated linear-HDR Rayleigh aerial perspective for 5-25 km viewing of an 8.4 km titan!
+      // Properly calibrated linear-HDR Rayleigh aerial perspective for 8-42 km viewing of a 16.8 km whale-titan!
       this.uniforms.uAerialColor.value.setRGB(
         (0.24 + sunsetWarmth * 0.26) * (0.78 + 0.22 * overcastAtten),
         (0.34 + sunsetWarmth * 0.04) * (0.8 + 0.2 * overcastAtten),
@@ -1582,8 +1599,7 @@ export class KunEntity {
         (0.60 + sunsetWarmth * 0.04) * (0.78 + 0.22 * overcastAtten),
         (0.64 - sunsetWarmth * 0.12) * (0.8 + 0.2 * overcastAtten),
       );
-      // Crisp cobalt-indigo scales & golden eye at 3-12 km, soft atmospheric depth across its 8.4 km tail!
-      this.uniforms.uAerialDensity.value = 0.000024 + belowDeck * 0.000026;
+      this.uniforms.uAerialDensity.value = 0.000014 + belowDeck * 0.000018;
       this.hideMat.emissiveIntensity =
         (0.68 + sunsetWarmth * 0.52 + belowDeck * 0.38) * (0.9 + 0.1 * Math.sin(this.elapsed * 1.2));
       this.veilMat.color.setRGB(
@@ -1597,7 +1613,7 @@ export class KunEntity {
       this.eyeGlowMat.color.setRGB(1.0, 0.80, 0.36);
     }
 
-    // Animate scale-cue circling sky-swallows around brow & wingtips (kept proportionally delicate at 5× Kun scale!)
+    // Animate scale-cue circling sky-swallows around brow & wingtips (kept proportionally tiny at 10× Kun scale!)
     for (let i = 0; i < this.birdParams.length; i++) {
       const bp = this.birdParams[i];
       const cluster = i % 3;
@@ -1608,7 +1624,7 @@ export class KunEntity {
       const by = bp.yOff + Math.sin(a * 2.0 + i) * 14;
       _birdDummy.position.set(bx, by, bz);
       _birdDummy.rotation.set(0, -a, Math.sin(a * 3.0) * 0.28);
-      _birdDummy.scale.setScalar(bp.scale * 0.42);
+      _birdDummy.scale.setScalar(bp.scale * 0.22);
       _birdDummy.updateMatrix();
       this.birdFlock.setMatrixAt(i, _birdDummy.matrix);
     }

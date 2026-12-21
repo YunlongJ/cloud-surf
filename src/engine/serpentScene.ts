@@ -1115,8 +1115,8 @@ export class SnowSerpentFleet {
  */
 export class TerrainDepthOcclusionMesh {
   public readonly mesh: THREE.Mesh;
-  private readonly gridN = 76;
-  private readonly spanM = 28000;
+  private readonly gridN = 96;
+  private readonly spanM = 34000;
   private readonly geo: THREE.BufferGeometry;
   private readonly mat: THREE.MeshBasicMaterial;
   private readonly pos: Float32Array;
@@ -1133,7 +1133,7 @@ export class TerrainDepthOcclusionMesh {
         const b = a + 1;
         const c = (gz + 1) * N + gx;
         const d = c + 1;
-        indices.push(a, c, b, b, c, d);
+        indices.push(a, b, c, b, d, c);
       }
     }
 
@@ -1200,8 +1200,8 @@ export class TerrainDepthOcclusionMesh {
         const dx = wx - camX;
         const h = heightfield.heightAt(wx, wz, peakScale);
         const curveDrop = (dx * dx + dz * dz) / (2 * EARTH_RADIUS_M);
-        // -48 m bias prevents coarse depth-grid triangles from nibbling foreground 250-380m coils while hiding rear coils behind peaks
-        const dy = h - 48.0 - curveDrop - camAlt;
+        // -36 m bias prevents coarse depth-grid triangles from nibbling foreground serpent coils while hiding distant flyers/whales behind peaks
+        const dy = h - 36.0 - curveDrop - camAlt;
 
         pos[vi + 0] = dx * rX + dy * rY + dz * rZ;
         pos[vi + 1] = dx * uX + dy * uY + dz * uZ;
